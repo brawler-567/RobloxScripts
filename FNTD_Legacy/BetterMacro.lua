@@ -3,7 +3,7 @@
 --========================================================
 local PLACE_LOBBY = 105214520989640
 local PLACE_GAME = 101431280897474
-local SCRIPT_VERSION = 1.0 -- used at ln 753
+local SCRIPT_VERSION = 1.0
 if game.PlaceId ~= PLACE_LOBBY and game.PlaceId ~= PLACE_GAME then return end -- do not load
 local TARGET_PLACES = {
     [PLACE_LOBBY] = "lobby",
@@ -1042,8 +1042,14 @@ function Lobby:enter(modeKey)
 
     local accepted = nil
     local conn = nil
-    local exitRemote = Remotes:find("Main.Exit")
-    local exitSig = Remotes:signal(exitRemote, "OnClientEvent")
+    local exitSig = nil
+    local waitExitUntil = os.clock() + 15
+    while Host.alive and Engine:still(token) and os.clock() < waitExitUntil do
+        local exitRemote = Remotes:find("Main.Exit")
+        exitSig = Remotes:signal(exitRemote, "OnClientEvent")
+        if exitSig and type(exitSig.Connect) == "function" then break end
+        task.wait(0.2)
+    end
     if exitSig and type(exitSig.Connect) == "function" then
         conn = exitSig:Connect(function(...)
             local arg1, arg2 = ...
@@ -1258,6 +1264,10 @@ end
 
 function Hooks:install()
     if self.active then return true end
+    if not Remotes:root() then
+        self.lastError = "remotes not loaded"
+        return false
+    end
     self.lastError = nil
     local okFire = self:installMethod("FireServer")
     local okInvoke = self:installMethod("InvokeServer")
