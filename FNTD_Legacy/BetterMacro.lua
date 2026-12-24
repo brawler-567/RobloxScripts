@@ -1202,6 +1202,9 @@ function Hooks:watch()
             task.wait(0.1)
             if connect() then return end
         end
+        if Host.alive and self.watchGen == gen then
+            Log:line("warn", "Hooks:watch timeout (map=" .. tostring(self.mapConnected) .. " done=" .. tostring(self.doneConnected) .. ")")
+        end
     end)
 end
 
@@ -1303,16 +1306,15 @@ function Hooks:install()
         return false
     end
     self.lastError = nil
-    -- Primary: __namecall ловит colon-вызовы remote:FireServer / remote:InvokeServer
+
     if self:installNamecall() then
         self.active = true
         return true
     end
-    -- Fallback: hookfunction (в некоторых экзекуторах ловит только dot-вызовы)
-    local okFire = self:installMethod("FireServer")
-    local okInvoke = self:installMethod("InvokeServer")
-    if okFire or okInvoke then
+
+    if self:installMethod("FireServer") or self:installMethod("InvokeServer") then
         self.active = true
+        Log:line("warn", "fallback hook")
         return true
     end
     Log:line("err", "Capture hooks unavailable: " .. tostring(self.lastError))
@@ -1363,7 +1365,6 @@ Engine = {
     playTotal = 0,
     playAnchor = 0,
     status = "Idle",
-    saveScheduled = false,
     voteServerSeq = 0,
 }
 
@@ -1500,7 +1501,10 @@ function Engine:recordRemote(method, inst, packed, callTime)
     if origin then step.spawn = { origin.X, origin.Y, origin.Z } end
     table.insert(macro.steps, step)
     if t > (tonumber(macro.duration) or 0) then macro.duration = t end
-    if self.state then self.state.elapsed = t end
+    if self.state then
+        self.state.elapsed = t
+        self.state.macro = macro
+    end
     self:emit()
     UI:refresh()
     Log:line("step", ("+ %.2fs  %s"):format(t, tostring(step.label or rel)))
@@ -1518,19 +1522,9 @@ function Engine:ensureHooks(token)
     end)
 end
 
-function Engine:queueSave()
-    if self.saveScheduled then return end
-    self.saveScheduled = true
-    local macro = self.macro
-    local tok = self.token
-    task.delay(0.25, function()
-        self.saveScheduled = false
-        if macro and self.token == tok then Macros:save(macro) end
-    end)
-end
-
 function Engine:startTicker()
     local token = self.token
+    local lastSteps = 0
     task.spawn(function()
         while self:still(token) and (self:isMode("recording") or self:isMode("playing")) do
             task.wait(0.5)
@@ -1539,7 +1533,11 @@ function Engine:startTicker()
             if st then
                 if self:isMode("recording") then
                     st.elapsed = self:recElapsed()
-                    if self.macro then st.macro = self.macro end
+                    local n = self.macro and #(self.macro.steps or {}) or 0
+                    if n ~= lastSteps then
+                        st.macro = self.macro
+                        lastSteps = n
+                    end
                 end
                 st.place = Host.placeKind
                 State:write(st)
