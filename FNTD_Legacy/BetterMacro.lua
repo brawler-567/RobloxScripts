@@ -2629,17 +2629,18 @@ function UI:buildToast()
         Enabled = true,
     }, Host.coreGui)
     self.toastGui = gui
+    local w, h, r = 320, 40, 12
     local frame = Kit:new("Frame", {
         Name = "Toast",
-        Position = UDim2.new(0.5, -160, 1, -64),
-        Size = UDim2.new(0, 320, 0, 40),
+        Position = UDim2.new(0.5, -w/2, 1, -64),
+        Size = UDim2.new(0, w, 0, h),
         BackgroundColor3 = Theme.panel2,
         BorderSizePixel = 0,
         Visible = false,
         Active = false,
     }, gui)
     self.toastFrame = frame
-    Kit:corner(frame, 12)
+    Kit:corner(frame, r)
     self.toastLabel = Kit:text(frame, "", UDim2.new(0, 12, 0, 0), UDim2.new(1, -24, 1, 0), Theme.text, 13, false, Enum.TextXAlignment.Center)
 
     local bt = 1
@@ -2657,10 +2658,10 @@ function UI:buildToast()
     self.toastBorders = {
         bl = seg(UDim2.new(0.5, 0, 1, -bt), UDim2.new(0, 0, 0, bt), Vector2.new(1, 0)),
         br = seg(UDim2.new(0.5, 0, 1, -bt), UDim2.new(0, 0, 0, bt), Vector2.new(0, 0)),
-        l  = seg(UDim2.new(0, 0, 1, 0), UDim2.new(0, bt, 0, 0), Vector2.new(0, 1)),
-        r  = seg(UDim2.new(1, 0, 1, 0), UDim2.new(0, bt, 0, 0), Vector2.new(1, 1)),
-        tl = seg(UDim2.new(0, 0, 0, 0), UDim2.new(0, 0, 0, bt), Vector2.new(0, 0)),
-        tr = seg(UDim2.new(1, 0, 0, 0), UDim2.new(0, 0, 0, bt), Vector2.new(1, 0)),
+        l  = seg(UDim2.new(0, 0, 1, -r),   UDim2.new(0, bt, 0, 0), Vector2.new(0, 1)),
+        r  = seg(UDim2.new(1, 0, 1, -r),   UDim2.new(0, bt, 0, 0), Vector2.new(1, 1)),
+        tl = seg(UDim2.new(0, r, 0, 0),    UDim2.new(0, 0, 0, bt), Vector2.new(0, 0)),
+        tr = seg(UDim2.new(1, -r, 0, 0),   UDim2.new(0, 0, 0, bt), Vector2.new(1, 0)),
     }
 end
 
@@ -3022,23 +3023,28 @@ end
 function UI:animateToastBorder(token)
     local b = self.toastBorders
     if not b then return end
-    local w, h = 320, 40
-    local bw = w / 2
-    local bt = 1
+    local w, h, r, bt = 320, 40, 12, 1
+    local half = w/2 - r
+    local side = h - 2*r
+    local speed = 150
+    local d1 = half / speed
+    local d2 = side / speed
+    local d3 = half / speed
+    local linear = Enum.EasingStyle.Linear
 
-    Kit:tween(b.bl, { Size = UDim2.new(0, bw, 0, bt) }, 0.5)
-    Kit:tween(b.br, { Size = UDim2.new(0, bw, 0, bt) }, 0.5)
-    task.wait(0.5)
+    Kit:tween(b.bl, { Size = UDim2.new(0, half, 0, bt) }, d1, linear)
+    Kit:tween(b.br, { Size = UDim2.new(0, half, 0, bt) }, d1, linear)
+    task.wait(d1)
     if self.toastToken ~= token then return end
 
-    Kit:tween(b.l, { Size = UDim2.new(0, bt, 0, h) }, 1.0)
-    Kit:tween(b.r, { Size = UDim2.new(0, bt, 0, h) }, 1.0)
-    task.wait(1.0)
+    Kit:tween(b.l, { Size = UDim2.new(0, bt, 0, side) }, d2, linear)
+    Kit:tween(b.r, { Size = UDim2.new(0, bt, 0, side) }, d2, linear)
+    task.wait(d2)
     if self.toastToken ~= token then return end
 
-    Kit:tween(b.tl, { Size = UDim2.new(0, bw, 0, bt) }, 0.5)
-    Kit:tween(b.tr, { Size = UDim2.new(0, bw, 0, bt) }, 0.5)
-    task.wait(0.5)
+    Kit:tween(b.tl, { Size = UDim2.new(0, half, 0, bt) }, d3, linear)
+    Kit:tween(b.tr, { Size = UDim2.new(0, half, 0, bt) }, d3, linear)
+    task.wait(d3)
     if self.toastToken ~= token then return end
 
     if self.toastFrame then
