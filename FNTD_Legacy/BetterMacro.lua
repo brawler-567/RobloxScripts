@@ -1036,7 +1036,12 @@ function Lobby:enter(modeKey)
     end
     local first = self:pick(resolvedKey)
     if not first then return false, nil end
-    if self.entering then return true, first end
+    if self.entering then
+        if Engine:isMode("recording") or Engine:isMode("playing") then
+            return true, first
+        end
+        self.entering = false
+    end
     self.entering = true
     local token = Engine.token
 
@@ -1058,6 +1063,7 @@ function Lobby:enter(modeKey)
                 accepted = arg1
             end
         end)
+        Log:line("info", "Main.Exit connected for mode " .. tostring(resolvedKey))
     else
         Log:line("warn", "Main.Exit OnClientEvent unavailable; blind teleport only")
     end
@@ -1388,8 +1394,9 @@ function Engine:onRemoteCall(method, inst, ...)
         if ok and type(full) == "string" then
             local rel = Remotes:strip(full)
             if rel == "Main.Leave" then
-                Log:line("info", "Player left match; playback stopped")
-                self:stop()
+                Log:line("info", "Player left match; recording finished")
+                self:finishRecording("Leave")
+                return
             end
         end
     end
@@ -1591,6 +1598,7 @@ function Engine:startRecording()
         self:startTicker()
         Log:line("info", "Recording started in game: " .. macro.name)
     elseif Host.placeKind == "lobby" then
+        Lobby.entering = false
         self.mode = "recording"
         self.recAwaitingMap = false
         self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "lobby", elapsed = 0 }
@@ -1601,6 +1609,7 @@ function Engine:startRecording()
             if not self:still(token) or not self:isMode("recording") then return end
             if Host.placeKind ~= "lobby" then return end
             Lobby:enter(macro.meta.mode)
+            if not self:still(token) or not self:isMode("recording") then return end
             self:setStatus("Recording · entering match")
             self:emit()
             UI:refresh()
@@ -1913,6 +1922,7 @@ function Engine:lobbyPlay(macro)
     task.delay(LOBBY_PLAY_DELAY, function()
         if not self:still(token) or not self:isMode("playing") then return end
         Lobby:enter(macro.meta and macro.meta.mode or Config.data.record.preset.mode)
+        if not self:still(token) or not self:isMode("playing") then return end
         self:setStatus("Playing · waiting for match")
         self:emit()
         UI:refresh()
@@ -3022,6 +3032,7 @@ function App:boot()
     UI:init()
     Host.env.__BetterMacroDestroy = function() App:destroy() end
     Hooks:watch()
+    Engine:ensureHooks()
     Engine:boot()
     Reloader:ensureSelf()
     if not Host.alive then return end
