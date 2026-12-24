@@ -2645,24 +2645,72 @@ function UI:buildToast()
 
     local bt = 1
     local bc = Theme.accent
-    local function seg(pos, size, ap)
-        return Kit:new("Frame", {
+    local arcN = 6
+
+    local function makeSeg(x, y, len, ang)
+        local f = Kit:new("Frame", {
             BackgroundColor3 = bc,
             BorderSizePixel = 0,
-            AnchorPoint = ap,
-            Position = pos,
-            Size = size,
+            AnchorPoint = Vector2.new(0, 0.5),
+            Position = UDim2.new(0, x, 0, y),
+            Size = UDim2.new(0, 0, 0, bt),
+            Rotation = ang,
             ZIndex = 3,
         }, frame)
+        return { frame = f, x = x, y = y, len = len, ang = ang }
     end
-    self.toastBorders = {
-        bl = seg(UDim2.new(0.5, 0, 1, -bt), UDim2.new(0, 0, 0, bt), Vector2.new(1, 0)),
-        br = seg(UDim2.new(0.5, 0, 1, -bt), UDim2.new(0, 0, 0, bt), Vector2.new(0, 0)),
-        l  = seg(UDim2.new(0, 0, 1, -r),   UDim2.new(0, bt, 0, 0), Vector2.new(0, 1)),
-        r  = seg(UDim2.new(1, 0, 1, -r),   UDim2.new(0, bt, 0, 0), Vector2.new(1, 1)),
-        tl = seg(UDim2.new(0, r, 0, 0),    UDim2.new(0, 0, 0, bt), Vector2.new(0, 0)),
-        tr = seg(UDim2.new(1, -r, 0, 0),   UDim2.new(0, 0, 0, bt), Vector2.new(1, 0)),
-    }
+
+    local halfPath = {}
+    local function addLine(x0, y0, x1, y1)
+        local dx, dy = x1 - x0, y1 - y0
+        local len = math.sqrt(dx*dx + dy*dy)
+        if len < 0.01 then return end
+        local ang = math.deg(math.atan2(dy, dx))
+        table.insert(halfPath, makeSeg(x0, y0, len, ang))
+    end
+    local function addArc(cx, cy, rr, a0, a1)
+        for i = 0, arcN - 1 do
+            local s0 = a0 + (a1 - a0) * i / arcN
+            local s1 = a0 + (a1 - a0) * (i + 1) / arcN
+            local x0, y0 = cx + rr * math.cos(s0), cy + rr * math.sin(s0)
+            local x1, y1 = cx + rr * math.cos(s1), cy + rr * math.sin(s1)
+            addLine(x0, y0, x1, y1)
+        end
+    end
+
+    addLine(w/2, h, w - r, h)
+    addArc(w - r, h - r, r, math.pi/2, 0)
+    addLine(w, h - r, w, r)
+    addArc(w - r, r, r, 0, -math.pi/2)
+    addLine(w - r, 0, w/2, 0)
+
+    local mirrored = {}
+    for _, s in ipairs(halfPath) do
+        local ex = s.x + s.len * math.cos(math.rad(s.ang))
+        local ey = s.y + s.len * math.sin(math.rad(s.ang))
+        local mx0, my0 = w - s.x, s.y
+        local mx1, my1 = w - ex, ey
+        local dx, dy = mx1 - mx0, my1 - my0
+        local len = math.sqrt(dx*dx + dy*dy)
+        if len > 0.01 then
+            local ang = math.deg(math.atan2(dy, dx))
+            table.insert(mirrored, makeSeg(mx0, my0, len, ang))
+        end
+    end
+
+    self.toastPens = { {}, {} }
+    for penIdx, pen in ipairs({ halfPath, mirrored }) do
+        local acc = 0
+        for _, seg in ipairs(pen) do
+            table.insert(self.toastPens[penIdx], {
+                frame = seg.frame, len = seg.len, startLen = acc,
+            })
+            acc = acc + seg.len
+        end
+    end
+    self.toastPenLen = 0
+    for _, s in ipairs(self.toastPens[1]) do self.toastPenLen = self.toastPenLen + s.len end
+    self.toastTweens = {}
 end
 
 function UI:buildReopen()
@@ -3009,44 +3057,45 @@ function UI:hidePopup()
 end
 
 function UI:resetToastBorder()
-    local b = self.toastBorders
-    if not b then return end
-    local bt = 1
-    if b.bl then b.bl.Size = UDim2.new(0, 0, 0, bt) end
-    if b.br then b.br.Size = UDim2.new(0, 0, 0, bt) end
-    if b.l then b.l.Size = UDim2.new(0, bt, 0, 0) end
-    if b.r then b.r.Size = UDim2.new(0, bt, 0, 0) end
-    if b.tl then b.tl.Size = UDim2.new(0, 0, 0, bt) end
-    if b.tr then b.tr.Size = UDim2.new(0, 0, 0, bt) end
+    if self.toastTweens then
+        for _, tw in ipairs(self.toastTweens) do
+            pcall(function() tw:Cancel() end)
+        end
+        self.toastTweens = {}
+    end
+    if self.toastPens then
+        for _, pen in ipairs(self.toastPens) do
+            for _, seg in ipairs(pen) do
+                pcall(function() seg.frame.Size = UDim2.new(0, 0, 0, 1) end)
+            end
+        end
+    end
 end
 
 function UI:animateToastBorder(token)
-    local b = self.toastBorders
-    if not b then return end
-    local w, h, r, bt = 320, 40, 12, 1
-    local half = w/2 - r
-    local side = h - 2*r
-    local speed = 150
-    local d1 = half / speed
-    local d2 = side / speed
-    local d3 = half / speed
-    local linear = Enum.EasingStyle.Linear
+    if not self.toastPens then return end
+    local totalLen = self.toastPenLen
+    if totalLen <= 0 then return end
+    local totalDur = 2.0
+    local speed = totalLen / totalDur
 
-    Kit:tween(b.bl, { Size = UDim2.new(0, half, 0, bt) }, d1, linear)
-    Kit:tween(b.br, { Size = UDim2.new(0, half, 0, bt) }, d1, linear)
-    task.wait(d1)
+    for _, pen in ipairs(self.toastPens) do
+        for _, seg in ipairs(pen) do
+            local startTime = seg.startLen / speed
+            local dur = seg.len / speed
+            local ti = TweenInfo.new(dur, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0, false, startTime)
+            local ok, tw = pcall(function()
+                return Host.tween:Create(seg.frame, ti, { Size = UDim2.new(0, seg.len, 0, 1) })
+            end)
+            if ok and tw then
+                pcall(function() tw:Play() end)
+                table.insert(self.toastTweens, tw)
+            end
+        end
+    end
+
+    task.wait(totalDur)
     if self.toastToken ~= token then return end
-
-    Kit:tween(b.l, { Size = UDim2.new(0, bt, 0, side) }, d2, linear)
-    Kit:tween(b.r, { Size = UDim2.new(0, bt, 0, side) }, d2, linear)
-    task.wait(d2)
-    if self.toastToken ~= token then return end
-
-    Kit:tween(b.tl, { Size = UDim2.new(0, half, 0, bt) }, d3, linear)
-    Kit:tween(b.tr, { Size = UDim2.new(0, half, 0, bt) }, d3, linear)
-    task.wait(d3)
-    if self.toastToken ~= token then return end
-
     if self.toastFrame then
         pcall(function() self.toastFrame.Visible = false end)
     end
