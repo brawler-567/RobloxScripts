@@ -1385,20 +1385,33 @@ end
 function Engine:onRemoteCall(method, inst, ...)
     local callTime = os.clock()
     local results = Util:pack(Hooks:passThrough(method, inst, ...))
-    if self:isMode("recording") then
-        local args = Util:pack(...)
-        local ok, err = pcall(self.recordRemote, self, method, inst, args, callTime)
-        if not ok then Log:line("err", "Capture error: " .. tostring(err)) end
-    elseif self:isMode("playing") then
+
+    local isLeave = false
+    if self:isMode("recording") or self:isMode("playing") then
         local ok, full = pcall(function() return inst:GetFullName() end)
         if ok and type(full) == "string" then
             local rel = Remotes:strip(full)
             if rel == "Main.Leave" then
-                Log:line("info", "Player left match; recording finished")
-                self:finishRecording("Leave")
-                return
+                isLeave = true
             end
         end
+    end
+
+    if isLeave then
+        if self:isMode("playing") then
+            Log:line("info", "Player left match; playback stopped")
+            self:stop()
+        else
+            Log:line("info", "Player left match; recording discarded")
+            self:cancelRecording("Leave")
+        end
+        return Util:unpack(results, 1, results.n)
+    end
+
+    if self:isMode("recording") then
+        local args = Util:pack(...)
+        local ok, err = pcall(self.recordRemote, self, method, inst, args, callTime)
+        if not ok then Log:line("err", "Capture error: " .. tostring(err)) end
     end
     return Util:unpack(results, 1, results.n)
 end
@@ -1473,10 +1486,10 @@ end
 
 function Engine:ensureHooks(token)
     if Hooks.active then return end
-    local t = token or self.token
     task.spawn(function()
         local deadline = os.clock() + 20
-        while Host.alive and self.token == t and not Hooks.active and os.clock() < deadline do
+        while Host.alive and not Hooks.active and os.clock() < deadline do
+            if token and self.token ~= token then return end
             if Hooks:install() then return end
             task.wait(0.2)
         end
@@ -1594,6 +1607,7 @@ function Engine:startRecording()
         self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "game", elapsed = 0 }
         State:write(self.state)
         Hooks:install()
+        self:ensureHooks(token)
         self:setStatus("Recording · waiting for map")
         self:startTicker()
         Log:line("info", "Recording started in game: " .. macro.name)
@@ -1665,6 +1679,27 @@ function Engine:finishRecording(reason)
     else
         UI:hidePopup()
     end
+    UI:refresh()
+end
+
+function Engine:cancelRecording(reason)
+    if not self:isMode("recording") then return end
+    local macro = self.macro
+    self.mode = "idle"
+    self.token = self.token + 1
+    self.recAwaitingMap = false
+    Hooks:disable()
+    self.state = nil
+    State:write(nil)
+    if macro then
+        pcall(function() Macros:remove(macro.id) end)
+        Log:line("info", ("Recording discarded: %s (%s)"):format(tostring(macro.name), tostring(reason or "Leave")))
+    end
+    self.macro = nil
+    self:setStatus("Idle")
+    Macros:reload()
+    self:emit()
+    UI:hidePopup()
     UI:refresh()
 end
 
@@ -1904,6 +1939,7 @@ function Engine:gamePlay(macro)
 end
 
 function Engine:lobbyPlay(macro)
+    Lobby.entering = false
     self.mode = "playing"
     self.macro = macro
     self.token = self.token + 1
@@ -1977,6 +2013,7 @@ function Engine:boot()
             State:write(st)
             Reloader:arm(true)
             Hooks:install()
+            self:ensureHooks(self.token)
             self:fireVote(macro.meta)
             self:setStatus("Recording · waiting for map")
             self:startTicker()
