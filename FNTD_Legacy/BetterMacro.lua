@@ -2645,71 +2645,103 @@ function UI:buildToast()
 
     local bt = 1
     local bc = Theme.accent
-    local arcN = 6
+    local arcN = 8
 
-    local function makeSeg(x, y, len, ang)
-        local f = Kit:new("Frame", {
-            BackgroundColor3 = bc,
-            BorderSizePixel = 0,
-            AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(0, x, 0, y),
-            Size = UDim2.new(0, 0, 0, bt),
-            Rotation = ang,
-            ZIndex = 3,
-        }, frame)
-        return { frame = f, x = x, y = y, len = len, ang = ang }
-    end
-
-    local halfPath = {}
-    local function addLine(x0, y0, x1, y1)
+    local eps = {}
+    local function addEP(x0, y0, x1, y1)
         local dx, dy = x1 - x0, y1 - y0
         local len = math.sqrt(dx*dx + dy*dy)
         if len < 0.01 then return end
-        local ang = math.deg(math.atan2(dy, dx))
-        table.insert(halfPath, makeSeg(x0, y0, len, ang))
+        table.insert(eps, { x0, y0, x1, y1 })
     end
-    local function addArc(cx, cy, rr, a0, a1)
+    local function addArcEP(cx, cy, rr, a0, a1)
         for i = 0, arcN - 1 do
             local s0 = a0 + (a1 - a0) * i / arcN
             local s1 = a0 + (a1 - a0) * (i + 1) / arcN
             local x0, y0 = cx + rr * math.cos(s0), cy + rr * math.sin(s0)
             local x1, y1 = cx + rr * math.cos(s1), cy + rr * math.sin(s1)
-            addLine(x0, y0, x1, y1)
+            addEP(x0, y0, x1, y1)
         end
     end
 
-    addLine(w/2, h, w - r, h)
-    addArc(w - r, h - r, r, math.pi/2, 0)
-    addLine(w, h - r, w, r)
-    addArc(w - r, r, r, 0, -math.pi/2)
-    addLine(w - r, 0, w/2, 0)
+    addEP(w/2, h, w - r, h)
+    addArcEP(w - r, h - r, r, math.pi/2, 0)
+    addEP(w, h - r, w, r)
+    addArcEP(w - r, r, r, 0, -math.pi/2)
+    addEP(w - r, 0, w/2, 0)
 
-    local mirrored = {}
-    for _, s in ipairs(halfPath) do
-        local ex = s.x + s.len * math.cos(math.rad(s.ang))
-        local ey = s.y + s.len * math.sin(math.rad(s.ang))
-        local mx0, my0 = w - s.x, s.y
-        local mx1, my1 = w - ex, ey
-        local dx, dy = mx1 - mx0, my1 - my0
-        local len = math.sqrt(dx*dx + dy*dy)
-        if len > 0.01 then
-            local ang = math.deg(math.atan2(dy, dx))
-            table.insert(mirrored, makeSeg(mx0, my0, len, ang))
-        end
+    local eps2 = {}
+    for _, ep in ipairs(eps) do
+        table.insert(eps2, { w - ep[1], ep[2], w - ep[3], ep[4] })
     end
 
-    self.toastPens = { {}, {} }
-    for penIdx, pen in ipairs({ halfPath, mirrored }) do
+    local function buildPen(epList)
+        local pen = {}
         local acc = 0
-        for _, seg in ipairs(pen) do
-            table.insert(self.toastPens[penIdx], {
-                frame = seg.frame, len = seg.len, startLen = acc,
+        for _, ep in ipairs(epList) do
+            local x0, y0, x1, y1 = ep[1], ep[2], ep[3], ep[4]
+            local dx, dy = x1 - x0, y1 - y0
+            local len = math.sqrt(dx*dx + dy*dy)
+            local isHoriz = math.abs(dy) < 0.01
+            local isVert = math.abs(dx) < 0.01
+            local f, initSize, targetSize
+            if isHoriz then
+                local ax = dx > 0 and 0 or 1
+                f = Kit:new("Frame", {
+                    BackgroundColor3 = bc,
+                    BorderSizePixel = 0,
+                    AnchorPoint = Vector2.new(ax, 0.5),
+                    Position = UDim2.new(0, x0, 0, y0),
+                    Size = UDim2.new(0, 0, 0, bt),
+                    Rotation = 0,
+                    ZIndex = 3,
+                }, frame)
+                initSize = UDim2.new(0, 0, 0, bt)
+                targetSize = UDim2.new(0, len, 0, bt)
+            elseif isVert then
+                local ay = dy > 0 and 0 or 1
+                f = Kit:new("Frame", {
+                    BackgroundColor3 = bc,
+                    BorderSizePixel = 0,
+                    AnchorPoint = Vector2.new(0.5, ay),
+                    Position = UDim2.new(0, x0, 0, y0),
+                    Size = UDim2.new(0, bt, 0, 0),
+                    Rotation = 0,
+                    ZIndex = 3,
+                }, frame)
+                initSize = UDim2.new(0, bt, 0, 0)
+                targetSize = UDim2.new(0, bt, 0, len)
+            else
+                local mx, my = (x0+x1)/2, (y0+y1)/2
+                local ang = math.deg(math.atan2(dy, dx))
+                f = Kit:new("Frame", {
+                    BackgroundColor3 = bc,
+                    BorderSizePixel = 0,
+                    AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.new(0, mx, 0, my),
+                    Size = UDim2.new(0, 0, 0, bt),
+                    Rotation = ang,
+                    ZIndex = 3,
+                }, frame)
+                initSize = UDim2.new(0, 0, 0, bt)
+                targetSize = UDim2.new(0, len, 0, bt)
+            end
+            table.insert(pen, {
+                frame = f,
+                len = len,
+                startLen = acc,
+                initSize = initSize,
+                targetSize = targetSize,
             })
-            acc = acc + seg.len
+            acc = acc + len
         end
+        return pen, acc
     end
-    self.toastPenLen = 0
-    for _, s in ipairs(self.toastPens[1]) do self.toastPenLen = self.toastPenLen + s.len end
+
+    local pen1, len1 = buildPen(eps)
+    local pen2 = buildPen(eps2)
+    self.toastPens = { pen1, pen2 }
+    self.toastPenLen = len1
     self.toastTweens = {}
 end
 
@@ -3066,7 +3098,7 @@ function UI:resetToastBorder()
     if self.toastPens then
         for _, pen in ipairs(self.toastPens) do
             for _, seg in ipairs(pen) do
-                pcall(function() seg.frame.Size = UDim2.new(0, 0, 0, 1) end)
+                pcall(function() seg.frame.Size = seg.initSize end)
             end
         end
     end
@@ -3085,7 +3117,7 @@ function UI:animateToastBorder(token)
             local dur = seg.len / speed
             local ti = TweenInfo.new(dur, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0, false, startTime)
             local ok, tw = pcall(function()
-                return Host.tween:Create(seg.frame, ti, { Size = UDim2.new(0, seg.len, 0, 1) })
+                return Host.tween:Create(seg.frame, ti, { Size = seg.targetSize })
             end)
             if ok and tw then
                 pcall(function() tw:Play() end)
