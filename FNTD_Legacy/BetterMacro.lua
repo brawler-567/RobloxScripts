@@ -930,21 +930,7 @@ local Engine, UI
 --========================================================
 -- §12 Lobby - cabin choice and character teleport
 --========================================================
-local Lobby = { CABIN_RADIUS = 18, entering = false }
-
-function Lobby:folder()
-    local rel = Config.data.lobby.elevatorFolder
-    if type(rel) ~= "string" or rel == "" then return nil end
-    rel = rel:gsub("^Workspace%.", "")
-    return Codec:resolveInstance("Workspace." .. rel)
-end
-
-function Lobby:cabinModel(name)
-    local folder = self:folder()
-    if not folder then return nil end
-    local ok, model = pcall(function() return Codec:findChild(folder, name) end)
-    return ok and model or nil
-end
+local Lobby = { entering = false }
 
 function Lobby:mode(modeKey)
     local modes = Config.data.lobby.modes
@@ -963,65 +949,7 @@ function Lobby:position(name, modeKey)
     if type(pos) == "table" and tonumber(pos.x) and tonumber(pos.y) and tonumber(pos.z) then
         return Vector3.new(tonumber(pos.x), tonumber(pos.y), tonumber(pos.z))
     end
-    local model = self:cabinModel(name)
-    if model then
-        local ok, cf = pcall(function() return model:GetPivot() end)
-        if ok and cf and cf.Position then return cf.Position end
-        local okPart, part = pcall(function() return model:FindFirstChild("Floor", true) or model:FindFirstChildWhichIsA("BasePart", true) end)
-        if okPart and part and part.Position then return part.Position end
-    end
     return nil
-end
-
-function Lobby:occupied(name, modeKey)
-    local pos = self:position(name, modeKey)
-    local players = Host.players
-    local me = Host.player or (players and players.LocalPlayer)
-    if pos and players then
-        local ok, list = pcall(function() return players:GetPlayers() end)
-        if ok and type(list) == "table" then
-            for _, pl in ipairs(list) do
-                if pl ~= me then
-                    local okChar, char = pcall(function() return pl.Character end)
-                    local hrp = okChar and char and char:FindFirstChild("HumanoidRootPart")
-                    if hrp and hrp.Position and (hrp.Position - pos).Magnitude < self.CABIN_RADIUS then
-                        return true
-                    end
-                end
-            end
-        end
-    end
-    local model = self:cabinModel(name)
-    if model then
-        local ok, list = pcall(function() return model:GetDescendants() end)
-        if ok and type(list) == "table" then
-            for _, d in ipairs(list) do
-                local dn = tostring(d.Name):lower()
-                local flag = dn:find("occup", 1, true) or dn:find("inuse", 1, true) or dn:find("busy", 1, true) or dn:find("taken", 1, true)
-                if flag and (d:IsA("BoolValue") or d:IsA("StringValue") or d:IsA("IntValue")) then
-                    local v = d.Value
-                    if v == true or v == "true" or v == "True" or (type(v) == "number" and v > 0) then return true end
-                end
-            end
-        end
-    end
-    return false
-end
-
-function Lobby:pick(modeKey)
-    local mode = self:mode(modeKey)
-    local names = mode.cabins
-    if type(names) ~= "table" or #names == 0 then return nil end
-    local pref = Config.data.lobby.preferredCabin
-    if type(pref) == "string" and pref ~= "auto" then
-        for _, n in ipairs(names) do
-            if n == pref and not self:occupied(n, modeKey) then return n end
-        end
-    end
-    for _, n in ipairs(names) do
-        if not self:occupied(n, modeKey) then return n end
-    end
-    return names[1]
 end
 
 function Lobby:character()
@@ -1050,56 +978,61 @@ function Lobby:enter(modeKey)
         Log:line("warn", "No cabin configured for mode: " .. tostring(resolvedKey))
         return false, nil
     end
-    local first = self:pick(resolvedKey)
-    if not first then return false, nil end
-    if self.entering then return true, first end
+    if self.entering then return true, names[1] end
     self.entering = true
     local token = Engine.token
 
     local accepted = nil
     local conn = nil
-    local exitSig = nil
-    local waitExitUntil = os.clock() + 15
-    while Host.alive and Engine:still(token) and os.clock() < waitExitUntil do
-        local exitRemote = Remotes:find("Main.Exit")
-        exitSig = Remotes:signal(exitRemote, "OnClientEvent")
-        if exitSig and type(exitSig.Connect) == "function" then break end
-        task.wait(0.2)
+    local exitRemote = nil
+    local waitUntil = os.clock() + 10
+    while Host.alive and Engine:still(token) and os.clock() < waitUntil do
+        exitRemote = Remotes:find("Main.Exit")
+        if exitRemote then break end
+        task.wait(0.1)
     end
-    if exitSig and type(exitSig.Connect) == "function" then
-        conn = exitSig:Connect(function(...)
-            local arg1, arg2 = ...
-            Log:line("info", ("Main.Exit event: %s, %s"):format(tostring(arg1), tostring(arg2)))
-            if type(arg1) == "string" then
-                accepted = arg1
-            end
-        end)
+
+    if exitRemote then
+        local exitSig = Remotes:signal(exitRemote, "OnClientEvent")
+        if exitSig and type(exitSig.Connect) == "function" then
+            conn = exitSig:Connect(function(...)
+                local arg1, arg2 = ...
+                Log:line("info", ("Main.Exit event: %s, %s"):format(tostring(arg1), tostring(arg2)))
+                if type(arg1) == "string" then
+                    accepted = arg1
+                end
+            end)
+        else
+            Log:line("warn", "Main.Exit OnClientEvent unavailable; blind teleport only")
+        end
     else
-        Log:line("warn", "Main.Exit OnClientEvent unavailable; blind teleport only")
+        Log:line("warn", "Main.Exit remote not found; blind teleport only")
     end
 
     local function isActive()
         return Host.alive and Engine:still(token) and (Engine:isMode("recording") or Engine:isMode("playing"))
     end
 
-    local order = { first }
-    for _, n in ipairs(names) do
-        if n ~= first then table.insert(order, n) end
+    local deadline = os.clock() + 10
+    while isActive() and not accepted do
+        local _, hrp = self:character()
+        if hrp then break end
+        if os.clock() > deadline then break end
+        task.wait(0.1)
+    end
+
+    local idx = 1
+    local pref = Config.data.lobby.preferredCabin
+    if type(pref) == "string" and pref ~= "auto" then
+        for i, n in ipairs(names) do
+            if n == pref then idx = i; break end
+        end
     end
 
     local ok, err = pcall(function()
-        local deadline = os.clock() + 10
-        while isActive() and not accepted do
-            local _, hrp = self:character()
-            if hrp then break end
-            if os.clock() > deadline then break end
-            task.wait(0.1)
-        end
-
-        local idx = 1
         repeat
             if not isActive() or accepted then break end
-            local cabin = order[idx]
+            local cabin = names[idx]
             local pos = self:position(cabin, resolvedKey)
             if pos then
                 local _, hrp = self:character()
@@ -1110,12 +1043,11 @@ function Lobby:enter(modeKey)
                 while os.clock() < untilT and isActive() and not accepted do
                     task.wait(0.1)
                 end
-                if accepted then break end
             else
                 Log:line("warn", "Cabin position not found: " .. tostring(cabin))
             end
             idx = idx + 1
-            if idx > #order then idx = 1 end
+            if idx > #names then idx = 1 end
         until not isActive() or accepted
     end)
 
