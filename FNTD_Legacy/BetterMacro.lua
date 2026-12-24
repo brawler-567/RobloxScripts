@@ -1537,7 +1537,10 @@ function Engine:startTicker()
             if not self:still(token) then break end
             local st = self.state
             if st then
-                if self:isMode("recording") then st.elapsed = self:recElapsed() end
+                if self:isMode("recording") then
+                    st.elapsed = self:recElapsed()
+                    if self.macro then st.macro = self.macro end
+                end
                 st.place = Host.placeKind
                 State:write(st)
             end
@@ -1632,7 +1635,7 @@ function Engine:startRecording()
         self.recAwaitingMap = true
         self.recMapBaseline = Hooks.mapReadySeq
         Hooks.skipFirstMapReady = (macro.meta.mode == "event")
-        self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "game", elapsed = 0 }
+        self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "game", elapsed = 0, macro = macro }
         State:write(self.state)
         self:ensureHooks(token)
         self:fireVote(macro.meta)
@@ -1642,7 +1645,7 @@ function Engine:startRecording()
     elseif Host.placeKind == "lobby" then
         self.mode = "recording"
         self.recAwaitingMap = false
-        self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "lobby", elapsed = 0 }
+        self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "game", elapsed = 0, macro = macro }
         State:write(self.state)
         self:ensureHooks(token)
         self:setStatus("Recording · entering cabin")
@@ -2008,7 +2011,10 @@ function Engine:boot()
     self.token = self.token + 1
     if not st then return end
     Macros:reload()
-    local macro = st.macroId and Macros.byId[st.macroId] or nil
+    local macro = (st.macroId and Macros.byId[st.macroId]) or st.macro
+    if macro then
+        macro = Macros:clean(macro)
+    end
     if not macro then
         State:write(nil)
         Log:line("warn", "Resume state referenced a missing macro; cleared")
