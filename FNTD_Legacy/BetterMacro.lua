@@ -2639,6 +2639,7 @@ function UI:buildToast()
         Active = false,
     }, gui)
     self.toastFrame = frame
+    Kit:corner(frame, 12)
     self.toastLabel = Kit:text(frame, "", UDim2.new(0, 12, 0, 0), UDim2.new(1, -24, 1, 0), Theme.text, 13, false, Enum.TextXAlignment.Center)
 
     local bt = 1
@@ -2658,8 +2659,8 @@ function UI:buildToast()
         br = seg(UDim2.new(0.5, 0, 1, -bt), UDim2.new(0, 0, 0, bt), Vector2.new(0, 0)),
         l  = seg(UDim2.new(0, 0, 1, 0), UDim2.new(0, bt, 0, 0), Vector2.new(0, 1)),
         r  = seg(UDim2.new(1, 0, 1, 0), UDim2.new(0, bt, 0, 0), Vector2.new(1, 1)),
-        tl = seg(UDim2.new(0.5, 0, 0, 0), UDim2.new(0, 0, 0, bt), Vector2.new(1, 0)),
-        tr = seg(UDim2.new(0.5, 0, 0, 0), UDim2.new(0, 0, 0, bt), Vector2.new(0, 0)),
+        tl = seg(UDim2.new(0, 0, 0, 0), UDim2.new(0, 0, 0, bt), Vector2.new(0, 0)),
+        tr = seg(UDim2.new(1, 0, 0, 0), UDim2.new(0, 0, 0, bt), Vector2.new(1, 0)),
     }
 end
 
