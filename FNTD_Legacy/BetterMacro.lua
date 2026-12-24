@@ -1387,7 +1387,7 @@ function Engine:onRemoteCall(method, inst, ...)
     local results = Util:pack(Hooks:passThrough(method, inst, ...))
 
     local isLeave = false
-    if self:isMode("recording") or self:isMode("playing") then
+    if (self:isMode("recording") or self:isMode("playing")) and Host.placeKind == "lobby" then
         local ok, full = pcall(function() return inst:GetFullName() end)
         if ok and type(full) == "string" then
             local rel = Remotes:strip(full)
@@ -1601,8 +1601,14 @@ function Engine:startRecording()
     Reloader:arm(true)
     if Host.placeKind == "game" then
         self.mode = "recording"
-        self.recAwaitingMap = true
         self.recMapBaseline = Hooks.mapReadySeq
+        if Hooks.mapReadyAt > 0 then
+            self.recStartClock = os.clock()
+            self.recAwaitingMap = false
+            self:autoSpeedOnRecord()
+        else
+            self.recAwaitingMap = true
+        end
         Hooks.skipFirstMapReady = (macro.meta.mode == "event")
         self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "game", elapsed = 0 }
         State:write(self.state)
