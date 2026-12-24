@@ -2642,6 +2642,27 @@ function UI:buildToast()
     Kit:corner(frame, 12)
     Kit:stroke(frame, Theme.accent, 1)
     self.toastLabel = Kit:text(frame, "", UDim2.new(0, 12, 0, 0), UDim2.new(1, -24, 1, 0), Theme.text, 13, false, Enum.TextXAlignment.Center)
+
+    local bt = 2
+    local bc = Theme.accent
+    local function seg(pos, size, ap)
+        return Kit:new("Frame", {
+            BackgroundColor3 = bc,
+            BorderSizePixel = 0,
+            AnchorPoint = ap,
+            Position = pos,
+            Size = size,
+            ZIndex = 3,
+        }, frame)
+    end
+    self.toastBorders = {
+        bl = seg(UDim2.new(0.5, 0, 1, -bt), UDim2.new(0, 0, 0, bt), Vector2.new(1, 0)),
+        br = seg(UDim2.new(0.5, 0, 1, -bt), UDim2.new(0, 0, 0, bt), Vector2.new(0, 0)),
+        l = seg(UDim2.new(0, 0, 1, 0), UDim2.new(0, bt, 0, 0), Vector2.new(0, 1)),
+        r = seg(UDim2.new(1, 0, 1, 0), UDim2.new(0, bt, 0, 0), Vector2.new(1, 1)),
+        tl = seg(UDim2.new(0.5, 0, 0, 0), UDim2.new(0, 0, 0, bt), Vector2.new(1, 0)),
+        tr = seg(UDim2.new(0.5, 0, 0, 0), UDim2.new(0, 0, 0, bt), Vector2.new(0, 0)),
+    }
 end
 
 function UI:buildReopen()
@@ -2987,16 +3008,55 @@ function UI:hidePopup()
     if self.popupScrim then pcall(function() self.popupScrim.Visible = false end) end
 end
 
+function UI:resetToastBorder()
+    local b = self.toastBorders
+    if not b then return end
+    local bt = 2
+    if b.bl then b.bl.Size = UDim2.new(0, 0, 0, bt) end
+    if b.br then b.br.Size = UDim2.new(0, 0, 0, bt) end
+    if b.l then b.l.Size = UDim2.new(0, bt, 0, 0) end
+    if b.r then b.r.Size = UDim2.new(0, bt, 0, 0) end
+    if b.tl then b.tl.Size = UDim2.new(0, 0, 0, bt) end
+    if b.tr then b.tr.Size = UDim2.new(0, 0, 0, bt) end
+end
+
+function UI:animateToastBorder(token)
+    local b = self.toastBorders
+    if not b then return end
+    local w, h = 320, 40
+    local bw = w / 2
+    local bt = 2
+
+    Kit:tween(b.bl, { Size = UDim2.new(0, bw, 0, bt) }, 0.15)
+    Kit:tween(b.br, { Size = UDim2.new(0, bw, 0, bt) }, 0.15)
+    task.wait(0.15)
+    if self.toastToken ~= token then return end
+
+    Kit:tween(b.l, { Size = UDim2.new(0, bt, 0, h) }, 0.15)
+    Kit:tween(b.r, { Size = UDim2.new(0, bt, 0, h) }, 0.15)
+    task.wait(0.15)
+    if self.toastToken ~= token then return end
+
+    Kit:tween(b.tl, { Size = UDim2.new(0, bw, 0, bt) }, 0.15)
+    Kit:tween(b.tr, { Size = UDim2.new(0, bw, 0, bt) }, 0.15)
+    task.wait(0.15)
+    if self.toastToken ~= token then return end
+
+    if self.toastFrame then
+        pcall(function() self.toastFrame.Visible = false end)
+    end
+end
+
 function UI:toast(msg)
     if not self.built or not self.toastLabel then return end
     self.toastToken = self.toastToken + 1
     local token = self.toastToken
     pcall(function() self.toastLabel.Text = tostring(msg) end)
     pcall(function() self.toastFrame.Visible = true end)
-    task.delay(2.2, function()
-        if self.toastToken == token and self.toastFrame then
-            pcall(function() self.toastFrame.Visible = false end)
-        end
+    self:resetToastBorder()
+    task.delay(1.7, function()
+        if self.toastToken ~= token or not self.toastFrame then return end
+        self:animateToastBorder(token)
     end)
 end
 
