@@ -1816,6 +1816,9 @@ function Engine:playLoop(macro, token)
         local anchor = Hooks.mapReadyAt
         local origin = Hooks.mapOrigin
         self.playAnchor = anchor
+        self:setStatus("Playing")
+        self:emit()
+        UI:refresh()
         local completedBaseline = Hooks.completedSeq
         local speedEvents = type(macro.meta.speedEvents) == "table" and macro.meta.speedEvents or {}
         local hasSpeedEvents = #speedEvents > 0
