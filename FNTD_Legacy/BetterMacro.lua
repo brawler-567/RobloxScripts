@@ -1564,6 +1564,7 @@ function Engine:fireVote(meta)
         local deadline = os.clock() + 8
         while Host.alive and self.token == token and os.clock() < deadline do
             task.wait(0.1)
+            if (self.voteServerSeq or 0) > 0 then break end
             local res = attempt()
             if res ~= nil then
                 if res then Log:line("info", "Main.Vote sent after remotes loaded") end
@@ -1634,6 +1635,7 @@ function Engine:startRecording()
         self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "game", elapsed = 0 }
         State:write(self.state)
         self:ensureHooks(token)
+        self:fireVote(macro.meta)
         self:setStatus("Recording · waiting for map")
         self:startTicker()
         Log:line("info", "Recording started in game: " .. macro.name)
@@ -1666,6 +1668,7 @@ function Engine:finishRecording(reason)
     self.mode = "idle"
     self.token = self.token + 1
     self.recAwaitingMap = false
+    self.voteServerSeq = 0
     Hooks:disable()
     self.state = nil
     State:write(nil)
@@ -1715,6 +1718,7 @@ function Engine:finishRecording(reason)
 end
 
 function Engine:onMapReady()
+    self.voteServerSeq = 0
     if self:isMode("recording") and self.recAwaitingMap and Hooks.mapReadySeq > self.recMapBaseline then
         self:beginRecClock()
     end
@@ -1771,6 +1775,7 @@ function Engine:stop()
     self.mode = "idle"
     self.token = self.token + 1
     self.recAwaitingMap = false
+    self.voteServerSeq = 0
     Hooks:disable()
     self.state = nil
     State:write(nil)
