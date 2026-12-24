@@ -1777,13 +1777,18 @@ function Engine:shiftArgs(args, n, step, origin)
     return args
 end
 
-function Engine:fireStep(step, origin)
+function Engine:fireStep(step, origin, preArgs, preN, preMissing)
     local remote = Remotes:find(step.path)
     if not remote then
         Log:line("warn", "Remote not found: " .. tostring(step.path))
         return false
     end
-    local args, n, missing = Codec:decodeArgs(step.args)
+    local args, n, missing
+    if preArgs then
+        args, n, missing = preArgs, preN or 0, preMissing == true
+    else
+        args, n, missing = Codec:decodeArgs(step.args)
+    end
     if missing then
         Log:line("warn", "Skipped " .. tostring(step.label or step.path) .. " (target instance missing)")
         return false
@@ -1829,9 +1834,14 @@ function Engine:playLoop(macro, token)
                 local ev = speedEvents[speedIdx]
                 local evDue = anchor + (tonumber(ev.t) or 0)
                 if evDue > untilT then break end
+                local waitEv = evDue - os.clock()
+                if waitEv > 0 then
+                    if not self:sleep(waitEv, token) then return false end
+                end
                 self:fireSpeed()
                 speedIdx = speedIdx + 1
             end
+            return true
         end
         local steps = macro.steps or {}
         self.playTotal = #steps
@@ -1841,19 +1851,19 @@ function Engine:playLoop(macro, token)
             if Hooks.completedSeq ~= completedBaseline then break end
             if (step.place or "game") == "game" then
                 local due = anchor + (tonumber(step.t) or 0)
-                fireDueSpeeds(due)
+                if not fireDueSpeeds(due) then return end
+                local pArgs, pN, pMissing = Codec:decodeArgs(step.args)
                 local waitFor = due - os.clock()
                 if waitFor > 0 then
                     if not self:sleep(waitFor, token) then return end
                 end
-                self:fireStep(step, origin)
+                self:fireStep(step, origin, pArgs, pN, pMissing)
             end
             self.playIndex = self.playIndex + 1
             if self.state then self.state.elapsed = tonumber(step.t) or 0 end
             self:emit()
-            UI:refresh()
         end
-        fireDueSpeeds(math.huge)
+        if not fireDueSpeeds(math.huge) then return end
         self:setStatus("Playing · waiting for match end")
         self:emit()
         UI:refresh()
