@@ -1364,6 +1364,7 @@ Engine = {
     playAnchor = 0,
     status = "Idle",
     saveScheduled = false,
+    voteServerSeq = 0,
 }
 
 function Engine:isMode(m)
@@ -1423,18 +1424,19 @@ end
 function Engine:onRemoteCall(method, inst, ...)
     local callTime = os.clock()
     local results = Util:pack(Hooks:passThrough(method, inst, ...))
+    local okFull, full = pcall(function() return inst:GetFullName() end)
+    local rel = (okFull and type(full) == "string") and Remotes:strip(full) or nil
+    if rel == "Main.Vote" and method == "FireServer" then
+        self.voteServerSeq = (self.voteServerSeq or 0) + 1
+    end
     if self:isMode("recording") then
         local args = Util:pack(...)
         local ok, err = pcall(self.recordRemote, self, method, inst, args, callTime)
         if not ok then Log:line("err", "Capture error: " .. tostring(err)) end
     elseif self:isMode("playing") then
-        local ok, full = pcall(function() return inst:GetFullName() end)
-        if ok and type(full) == "string" then
-            local rel = Remotes:strip(full)
-            if rel == "Main.Leave" then
-                Log:line("info", "Player left match; playback stopped")
-                self:stop()
-            end
+        if rel == "Main.Leave" then
+            Log:line("info", "Player left match; playback stopped")
+            self:stop()
         end
     end
     return Util:unpack(results, 1, results.n)
@@ -1454,7 +1456,6 @@ function Engine:recordRemote(method, inst, packed, callTime)
         macro.meta.game = self:argv(packed[1], macro.meta.game or "1")
         macro.meta.night = self:argv(packed[2], macro.meta.night or "1")
         macro.meta.difficulty = self:argv(packed[3], macro.meta.difficulty or "1")
-        self:queueSave()
         self:emit()
         UI:refresh()
         return
@@ -1468,7 +1469,6 @@ function Engine:recordRemote(method, inst, packed, callTime)
             end
             if type(macro.meta.speedEvents) ~= "table" then macro.meta.speedEvents = {} end
             table.insert(macro.meta.speedEvents, { t = t, value = "Toggle" })
-            self:queueSave()
             self:emit()
             UI:refresh()
         end
@@ -1500,7 +1500,6 @@ function Engine:recordRemote(method, inst, packed, callTime)
     if origin then step.spawn = { origin.X, origin.Y, origin.Z } end
     table.insert(macro.steps, step)
     if t > (tonumber(macro.duration) or 0) then macro.duration = t end
-    self:queueSave()
     if self.state then self.state.elapsed = t end
     self:emit()
     UI:refresh()
@@ -1615,7 +1614,6 @@ function Engine:startRecording()
     }
     macro.steps = {}
     macro.duration = 0
-    Macros:save(macro)
     self.token = self.token + 1
     local token = self.token
     self.macro = macro
@@ -1624,6 +1622,11 @@ function Engine:startRecording()
     self.recStartClock = 0
     Reloader:arm(true)
     if Host.placeKind == "game" then
+        if Hooks.mapReadySeq > 0 or (self.voteServerSeq or 0) > 0 then
+            Log:line("warn", "Cannot start recording: vote already sent or map already ready")
+            UI:toast("Too late: vote sent or map ready")
+            return false
+        end
         self.mode = "recording"
         self.recAwaitingMap = true
         self.recMapBaseline = Hooks.mapReadySeq
@@ -1680,7 +1683,9 @@ function Engine:finishRecording(reason)
         end
         macro.duration = total
         macro.meta = macro.meta or {}
-        Macros:save(macro)
+        if reason == "Completed" then
+            Macros:save(macro)
+        end
         if Host.placeKind == "game" then
             self.popup = {
                 kind = "record",
