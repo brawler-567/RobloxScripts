@@ -79,7 +79,6 @@ local DefaultConfig = {
                 },
                 noVote = true,
                 hasModifier = true,
-                useStart = true,
                 doubleMapReady = true,
             },
         },
@@ -1018,7 +1017,7 @@ function Lobby:enter(modeKey)
             conn = exitSig:Connect(function(...)
                 local arg1, arg2 = ...
                 Log:line("info", ("Main.Exit event: %s, %s"):format(tostring(arg1), tostring(arg2)))
-                if type(arg1) == "string" then
+                if type(arg1) == "string" and arg2 then
                     accepted = arg1
                 end
             end)
@@ -1058,12 +1057,16 @@ function Lobby:enter(modeKey)
                 local _, hrp = self:character()
                 if hrp then
                     pcall(function() hrp.CFrame = CFrame.new(pos.X, pos.Y, pos.Z) end)
-                end
-                if mode.useStart then
-                    local startRemote = Remotes:find("Main.Start")
-                    if startRemote then
-                        pcall(function() startRemote:FireServer(cabin) end)
-                        Log:line("info", "Main.Start sent for " .. tostring(cabin))
+                    local waitStartUntil = os.clock() + 0.5
+                    while os.clock() < waitStartUntil and isActive() and not accepted do
+                        task.wait(0.05)
+                    end
+                    if isActive() and not accepted then
+                        local startRemote = Remotes:find("Main.Start")
+                        if startRemote then
+                            pcall(function() startRemote:FireServer(cabin) end)
+                            Log:line("info", "Main.Start sent for " .. tostring(cabin))
+                        end
                     end
                 end
                 local untilT = os.clock() + 3.0
@@ -1107,6 +1110,9 @@ local Hooks = {
     mapReadyAt = 0,
     mapReadySeq = 0,
     skipFirstMapReady = false,
+    maxPlacementConnected = false,
+    maxPlacementSeq = 0,
+    lastMaxPlacementWait = 0,
     completedSeq = 0,
     watchGen = 0,
     mapConnected = false,
@@ -1152,6 +1158,21 @@ function Hooks:watch()
                 self.doneConnected = true
             end
         end
+        if not self.maxPlacementConnected then
+            local mpRemote = Remotes:find("Misc.MaxPlacement")
+            local mpSig = Remotes:signal(mpRemote, "OnClientEvent")
+            if mpSig and type(mpSig.Connect) == "function" then
+                local conn = mpSig:Connect(function(...)
+                    local args = { ... }
+                    local wait = tonumber(args[3]) or 0
+                    self.maxPlacementSeq = self.maxPlacementSeq + 1
+                    self.lastMaxPlacementWait = wait
+                    Engine:onMaxPlacement(wait)
+                end)
+                table.insert(self.conns, conn)
+                self.maxPlacementConnected = true
+            end
+        end
         return self.mapConnected and self.doneConnected
     end
     if connect() then return end
@@ -1171,6 +1192,7 @@ function Hooks:unwatch()
     self.watchGen = self.watchGen + 1
     self.mapConnected = false
     self.doneConnected = false
+    self.maxPlacementConnected = false
     self.skipFirstMapReady = false
     for _, conn in ipairs(self.conns) do
         pcall(function() conn:Disconnect() end)
@@ -1318,6 +1340,7 @@ Engine = {
     subs = {},
     popup = nil,
     recAwaitingMap = false,
+    recAwaitingModifier = false,
     recMapBaseline = 0,
     recStartClock = 0,
     playIndex = 0,
@@ -1358,9 +1381,10 @@ function Engine:recElapsed()
     return math.max(0, os.clock() - self.recStartClock)
 end
 
-function Engine:beginRecClock()
-    self.recStartClock = Hooks.mapReadyAt or os.clock()
+function Engine:beginRecClock(startAt)
+    self.recStartClock = startAt or Hooks.mapReadyAt or os.clock()
     self.recAwaitingMap = false
+    self.recAwaitingModifier = false
     if self.state then
         self.state.elapsed = 0
         State:write(self.state)
@@ -1369,7 +1393,7 @@ function Engine:beginRecClock()
     self:emit()
     UI:refresh()
     Log:line("info", ("Recording clock started @ %.3f"):format(self.recStartClock))
-    self:autoSpeedOnRecord()
+    self.autoSpeedOnRecord()
 end
 
 function Engine:isAllowed(rel)
@@ -1625,6 +1649,10 @@ function Engine:startRecording()
         self.recAwaitingMap = true
         self.recMapBaseline = Hooks.mapReadySeq
         Hooks.skipFirstMapReady = (macro.meta.mode == "event" or macro.meta.mode == "eventEndless")
+        local md = Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
+        if md and md.hasModifier then
+            self.recAwaitingModifier = true
+        end
         self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "game", elapsed = 0, macro = macro }
         State:write(self.state)
         self:ensureHooks(token)
@@ -1661,6 +1689,7 @@ function Engine:finishRecording(reason)
     self.mode = "idle"
     self.token = self.token + 1
     self.recAwaitingMap = false
+    self.recAwaitingModifier = false
     self.voteServerSeq = 0
     Hooks:disable()
     self.state = nil
@@ -1713,7 +1742,20 @@ end
 function Engine:onMapReady()
     self.voteServerSeq = 0
     if self:isMode("recording") and self.recAwaitingMap and Hooks.mapReadySeq > self.recMapBaseline then
-        self:beginRecClock()
+        if not self.recAwaitingModifier then
+            self:beginRecClock()
+        end
+    end
+    self:emit()
+    UI:refresh()
+end
+
+function Engine:onMaxPlacement(wait)
+    if self:isMode("recording") and self.recAwaitingModifier then
+        if self.macro and type(self.macro.meta) == "table" then
+            self.macro.meta.modifierWait = tonumber(wait) or 0
+        end
+        self:beginRecClock(os.clock())
     end
     self:emit()
     UI:refresh()
@@ -1768,6 +1810,7 @@ function Engine:stop()
     self.mode = "idle"
     self.token = self.token + 1
     self.recAwaitingMap = false
+    self.recAwaitingModifier = false
     self.voteServerSeq = 0
     Hooks:disable()
     self.state = nil
@@ -1878,20 +1921,31 @@ function Engine:playLoop(macro, token)
         self:emit()
         UI:refresh()
         if not self:waitMapReady(mapBaseline, token) then return end
-        local anchor = Hooks.mapReadyAt
+        local md = Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
+        local anchor
+        if md and md.hasModifier then
+            if not self:sleep(0.5, token) then return end
+            local mpBaseline = Hooks.maxPlacementSeq or 0
+            self:fireModifierVote(macro.meta)
+            local mpDeadline = os.clock() + 10
+            while self:still(token) and (Hooks.maxPlacementSeq or 0) <= mpBaseline and os.clock() < mpDeadline do
+                task.wait(0.05)
+            end
+            if not self:still(token) then return end
+            if (Hooks.maxPlacementSeq or 0) <= mpBaseline then
+                Log:line("warn", "MaxPlacement not received after ModifierVote")
+            end
+            local wait_p = tonumber(Hooks.lastMaxPlacementWait) or 0
+            local wait_r = tonumber(macro.meta.modifierWait) or 0
+            anchor = os.clock() + (wait_p - wait_r)
+        else
+            anchor = Hooks.mapReadyAt
+        end
         local origin = Hooks.mapOrigin
         self.playAnchor = anchor
         self:setStatus("Playing")
         self:emit()
         UI:refresh()
-
-        local md = Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
-        if md and md.hasModifier then
-            task.delay(0.5, function()
-                if not self:still(token) then return end
-                self:fireModifierVote(macro.meta)
-            end)
-        end
 
         local completedBaseline = Hooks.completedSeq
         local speedEvents = type(macro.meta.speedEvents) == "table" and macro.meta.speedEvents or {}
@@ -2038,7 +2092,11 @@ function Engine:boot()
             self.macro = macro
             self.recAwaitingMap = true
             self.recMapBaseline = Hooks.mapReadySeq
-            Hooks.skipFirstMapReady = (macro.meta and macro.meta.mode == "event")
+            Hooks.skipFirstMapReady = (macro.meta and (macro.meta.mode == "event" or macro.meta.mode == "eventEndless"))
+            local md = macro.meta and Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
+            if md and md.hasModifier then
+                self.recAwaitingModifier = true
+            end
             st.place = "game"
             st.elapsed = 0
             self.state = st
