@@ -1924,10 +1924,34 @@ function Engine:playLoop(macro, token)
         self:emit()
         UI:refresh()
         if not self:waitMapReady(mapBaseline, token) then return end
+
         local md = Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
+        local origin = Hooks.mapOrigin
+        local completedBaseline = Hooks.completedSeq
+        local speedEvents = type(macro.meta.speedEvents) == "table" and macro.meta.speedEvents or {}
+        local hasSpeedEvents = #speedEvents > 0
+        local speedIdx = 1
+        local earlySpeedDone = false
+
+        if md and md.hasModifier then
+            if macro.meta.autoSpeed and not hasSpeedEvents then
+                self:fireSpeed()
+                earlySpeedDone = true
+                Log:line("info", "Speed toggled early (MapReady)")
+            elseif hasSpeedEvents then
+                while speedIdx <= #speedEvents do
+                    local ev = speedEvents[speedIdx]
+                    if (tonumber(ev.t) or 0) > 0 then break end
+                    self:fireSpeed()
+                    speedIdx = speedIdx + 1
+                end
+                earlySpeedDone = true
+            end
+        end
+
         local anchor
         if md and md.hasModifier then
-            if not self:sleep(0.3, token) then return end
+            if not self:sleep(0.1, token) then return end
             local mpBaseline = Hooks.maxPlacementSeq or 0
             self:fireModifierVote(macro.meta)
             local mpDeadline = os.clock() + 12
@@ -1944,17 +1968,16 @@ function Engine:playLoop(macro, token)
         else
             anchor = Hooks.mapReadyAt
         end
-        local origin = Hooks.mapOrigin
+
         self.playAnchor = anchor
         self:setStatus("Playing")
         self:emit()
         UI:refresh()
 
-        local completedBaseline = Hooks.completedSeq
-        local speedEvents = type(macro.meta.speedEvents) == "table" and macro.meta.speedEvents or {}
-        local hasSpeedEvents = #speedEvents > 0
-        if macro.meta.autoSpeed and not hasSpeedEvents then self:fireSpeed() end
-        local speedIdx = 1
+        if macro.meta.autoSpeed and not hasSpeedEvents and not earlySpeedDone then
+            self:fireSpeed()
+        end
+
         local function fireDueSpeeds(untilT)
             while speedIdx <= #speedEvents do
                 local ev = speedEvents[speedIdx]
@@ -1969,6 +1992,7 @@ function Engine:playLoop(macro, token)
             end
             return true
         end
+
         local steps = macro.steps or {}
         self.playTotal = #steps
         self.playIndex = 0
