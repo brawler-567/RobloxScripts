@@ -358,6 +358,9 @@ function Config:sanitize()
                 if #out == 0 then m[listKey] = Util:copy(dlist) else m[listKey] = out end
             end
         end
+        m.noVote = def.noVote
+        m.hasModifier = def.hasModifier
+        m.doubleMapReady = def.doubleMapReady
     end
     if type(l.preferredCabin) ~= "string" then l.preferredCabin = "auto" end
     if type(l.elevatorFolder) ~= "string" or l.elevatorFolder == "" then
@@ -1165,8 +1168,10 @@ function Hooks:watch()
                 local conn = mpSig:Connect(function(...)
                     local args = { ... }
                     local wait = tonumber(args[3]) or 0
+                    local chosen = tostring(args[2] or "?")
                     self.maxPlacementSeq = self.maxPlacementSeq + 1
                     self.lastMaxPlacementWait = wait
+                    Log:line("info", ("MaxPlacement: %s (wait=%s)"):format(chosen, tostring(wait)))
                     Engine:onMaxPlacement(wait)
                 end)
                 table.insert(self.conns, conn)
@@ -1648,7 +1653,6 @@ function Engine:startRecording()
         self.mode = "recording"
         self.recAwaitingMap = true
         self.recMapBaseline = Hooks.mapReadySeq
-        Hooks.skipFirstMapReady = (macro.meta.mode == "event" or macro.meta.mode == "eventEndless")
         local md = Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
         if md and md.hasModifier then
             self.recAwaitingModifier = true
@@ -1912,9 +1916,8 @@ function Engine:fireStep(step, origin, preArgs, preN, preMissing)
 end
 
 function Engine:playLoop(macro, token)
-    local mapBaseline = Hooks.mapReadySeq
+    local mapBaseline = 0
     while self:still(token) and self:isMode("playing") do
-        Hooks.skipFirstMapReady = (macro.meta and (macro.meta.mode == "event" or macro.meta.mode == "eventEndless"))
         self:fireVote(macro.meta)
         self.playAnchor = 0
         self:setStatus("Playing · Waiting for map ready")
@@ -1924,10 +1927,10 @@ function Engine:playLoop(macro, token)
         local md = Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
         local anchor
         if md and md.hasModifier then
-            if not self:sleep(3, token) then return end
+            if not self:sleep(0.3, token) then return end
             local mpBaseline = Hooks.maxPlacementSeq or 0
             self:fireModifierVote(macro.meta)
-            local mpDeadline = os.clock() + 10
+            local mpDeadline = os.clock() + 12
             while self:still(token) and (Hooks.maxPlacementSeq or 0) <= mpBaseline and os.clock() < mpDeadline do
                 task.wait(0.05)
             end
@@ -1994,6 +1997,9 @@ function Engine:playLoop(macro, token)
             task.wait(0.1)
         end
         if not self:still(token) or not self:isMode("playing") then return end
+        if macro.meta and (macro.meta.mode == "event" or macro.meta.mode == "eventEndless") then
+            Hooks.skipFirstMapReady = true
+        end
         mapBaseline = Hooks.mapReadySeq
         self:firePlayAgain()
         self:setStatus("Playing · Play Again sent")
@@ -2092,7 +2098,6 @@ function Engine:boot()
             self.macro = macro
             self.recAwaitingMap = true
             self.recMapBaseline = Hooks.mapReadySeq
-            Hooks.skipFirstMapReady = (macro.meta and (macro.meta.mode == "event" or macro.meta.mode == "eventEndless"))
             local md = macro.meta and Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
             if md and md.hasModifier then
                 self.recAwaitingModifier = true
@@ -3324,6 +3329,16 @@ function App:boot()
     Macros:reload()
     UI:init()
     Host.env.__BetterMacroDestroy = function() App:destroy() end
+    local preSt = State:fresh()
+    if preSt and preSt.mode ~= "idle" then
+        local preMacro = (preSt.macroId and Macros.byId[preSt.macroId]) or preSt.macro
+        local preMode = preMacro and preMacro.meta and preMacro.meta.mode
+        local preMd = preMode and Config.data.lobby.modes and Config.data.lobby.modes[preMode]
+        if preMd and preMd.doubleMapReady then
+            Hooks.skipFirstMapReady = true
+            Log:line("info", "Pre-set skipFirstMapReady for " .. tostring(preMode))
+        end
+    end
     Hooks:watch()
     Engine:boot()
     Engine:ensureHooks()
