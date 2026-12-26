@@ -1393,7 +1393,7 @@ function Engine:beginRecClock(startAt)
     self:emit()
     UI:refresh()
     Log:line("info", ("Recording clock started @ %.3f"):format(self.recStartClock))
-    self.autoSpeedOnRecord()
+    self:autoSpeedOnRecord()
 end
 
 function Engine:isAllowed(rel)
@@ -1924,7 +1924,7 @@ function Engine:playLoop(macro, token)
         local md = Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
         local anchor
         if md and md.hasModifier then
-            if not self:sleep(0.5, token) then return end
+            if not self:sleep(3, token) then return end
             local mpBaseline = Hooks.maxPlacementSeq or 0
             self:fireModifierVote(macro.meta)
             local mpDeadline = os.clock() + 10
