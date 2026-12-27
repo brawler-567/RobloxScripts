@@ -3,7 +3,7 @@
 --========================================================
 local PLACE_LOBBY = 105214520989640
 local PLACE_GAME = 101431280897474
-local SCRIPT_VERSION = 1.05
+local SCRIPT_VERSION = 1.06
 if game.PlaceId ~= PLACE_LOBBY and game.PlaceId ~= PLACE_GAME then return end -- do not load
 local TARGET_PLACES = {
     [PLACE_LOBBY] = "lobby",
@@ -19,6 +19,7 @@ local STATE_MAX_AGE = 300
 
 local DefaultConfig = {
     autoReload = true,
+    removeDecor = false,
     scriptPath = "BetterMacro/BetterMacro.lua",
     ui = {
         width = 680,
@@ -314,55 +315,7 @@ function Config:sanitize()
     end
 
     local l = c.lobby
-    if type(l.modes) ~= "table" then l.modes = {} end
-    for modeKey, def in pairs(DefaultConfig.lobby.modes) do
-        local m = l.modes[modeKey]
-        if type(m) ~= "table" then m = {}; l.modes[modeKey] = m end
-        local cabins, seen = {}, {}
-        for _, name in ipairs(type(m.cabins) == "table" and m.cabins or {}) do
-            name = Util:trim(name)
-            if name ~= "" and not seen[name] then
-                seen[name] = true
-                table.insert(cabins, name)
-            end
-        end
-        if #cabins == 0 then cabins = Util:copy(def.cabins) end
-        m.cabins = cabins
-        if type(m.positions) ~= "table" then m.positions = {} end
-        for name, pdef in pairs(def.positions) do
-            local p = m.positions[name]
-            if type(p) ~= "table" then p = {}; m.positions[name] = p end
-            p.x = tonumber(p.x) or pdef.x
-            p.y = tonumber(p.y) or pdef.y
-            p.z = tonumber(p.z) or pdef.z
-        end
-        if type(m.name) ~= "string" or m.name == "" then m.name = def.name end
-        if type(m.defaultGame) ~= "string" or m.defaultGame == "" then
-            m.defaultGame = def.defaultGame or (def.games and def.games[1]) or "1"
-        end
-        for _, listKey in ipairs({ "games", "nights", "difficulties" }) do
-            local dlist = def[listKey]
-            local list = m[listKey]
-            if type(list) ~= "table" or #list == 0 then
-                m[listKey] = Util:copy(dlist)
-            else
-                local out = {}
-                for _, v in ipairs(list) do
-                    if listKey == "games" then
-                        local s = Util:trim(tostring(v))
-                        if s ~= "" then table.insert(out, s) end
-                    else
-                        local num = math.floor(tonumber(v) or 0)
-                        if num > 0 then table.insert(out, num) end
-                    end
-                end
-                if #out == 0 then m[listKey] = Util:copy(dlist) else m[listKey] = out end
-            end
-        end
-        m.noVote = def.noVote
-        m.hasModifier = def.hasModifier
-        m.doubleMapReady = def.doubleMapReady
-    end
+    l.modes = Util:copy(DefaultConfig.lobby.modes)
     if type(l.preferredCabin) ~= "string" then l.preferredCabin = "auto" end
     if type(l.elevatorFolder) ~= "string" or l.elevatorFolder == "" then
         l.elevatorFolder = DefaultConfig.lobby.elevatorFolder
@@ -925,7 +878,7 @@ function Reloader:arm(force)
         self.lastError = "queue_on_teleport is not available"
         return false, self.lastError
     end
-    if self.armed and not force then return true end
+    if self.armed then return true end
     local src, pathOrErr = self:readSelf()
     if not src then
         self.lastError = pathOrErr
@@ -1281,46 +1234,21 @@ end
 
 function Hooks:install()
     if self.active then return true end
-    if not Remotes:root() then
-        self.lastError = "remotes not loaded"
-        return false
-    end
-    self.lastError = nil
-
-    if self:installNamecall() then
-        self.active = true
-        return true
-    end
-
-    if self:installMethod("FireServer") or self:installMethod("InvokeServer") then
-        self.active = true
-        Log:line("warn", "fallback hook")
-        return true
-    end
-    Log:line("err", "Capture hooks unavailable: " .. tostring(self.lastError))
-    return false
+    if not Remotes:root() then return false end
+    self.active = self:installNamecall()
+    if not self.active then Log:line("err", "Capture hook unavailable: " .. tostring(self.lastError)) end
+    return self.active
 end
 
-function Hooks:passThrough(method, inst, ...)
-    local orig = self.originals[method]
-    if orig then return orig(inst, ...) end
-    if self.namecallOriginal then return self.namecallOriginal(inst, ...) end
-    return nil
+function Hooks:passThrough(_, inst, ...)
+    return self.namecallOriginal(inst, ...)
 end
 
 function Hooks:disable()
-    if self.namecallInstalled and self.namecallOriginal then
+    if self.namecallInstalled then
         pcall(hookmetamethod, game, "__namecall", self.namecallOriginal)
         self.namecallInstalled = false
-        self.namecallOriginal = nil
     end
-    if type(restorefunction) == "function" then
-        for _, orig in pairs(self.originals) do
-            pcall(restorefunction, orig)
-        end
-    end
-    self.originals = {}
-    self.hooked = {}
     self.active = false
 end
 
@@ -1329,7 +1257,6 @@ end
 --========================================================
 local LOBBY_RECORD_DELAY = 1.0
 local LOBBY_PLAY_DELAY = 0.5
-local PLAY_AGAIN_SETTLE = 4.0
 
 Engine = {
     mode = "idle",
@@ -1447,7 +1374,7 @@ function Engine:recordRemote(method, inst, packed, callTime)
         return
     end
     if rel == "Main.Speed" then
-        if packed[1] == "Toggle" and not self.selfSpeed then
+        if packed[1] == "Toggle" then
             local t = 0
             if self.recStartClock and self.recStartClock > 0 and callTime then
                 t = callTime - self.recStartClock
@@ -1498,7 +1425,6 @@ function Engine:recordRemote(method, inst, packed, callTime)
 end
 
 function Engine:ensureHooks(token)
-    Hooks:watch()
     if Hooks.active then return end
     local t = token or self.token
     task.spawn(function()
@@ -1590,11 +1516,7 @@ end
 
 function Engine:fireSpeed()
     local remote = Remotes:find("Main.Speed")
-    if not remote then return false end
-    self.selfSpeed = true
-    local ok = pcall(function() remote:FireServer("Toggle") end)
-    self.selfSpeed = false
-    return ok
+    return remote ~= nil and pcall(remote.FireServer, remote, "Toggle")
 end
 
 function Engine:autoSpeedOnRecord()
@@ -1610,7 +1532,6 @@ function Engine:autoSpeedOnRecord()
 end
 
 function Engine:firePlayAgain()
-    if Config.data.rejoin.enabled == false then return false end
     local remote = Remotes:find(Config.data.rejoin.playAgainRemote)
     if not remote then return false end
     return pcall(function() remote:FireServer(true) end)
@@ -1732,6 +1653,16 @@ function Engine:finishRecording(reason)
     UI:refresh()
 end
 
+function Engine:removeDecor()
+    if not Config.data.removeDecor or Host.placeKind ~= "game" then return end
+    local map = workspace:FindFirstChild("Map")
+    local deco = map and map:FindFirstChild("Deco")
+    if not deco then return end
+    for _, obj in ipairs(deco:GetChildren()) do
+        if obj.Name == "xmas tree" or obj.Name == "Present Model" then obj:Destroy() end
+    end
+end
+
 function Engine:onMapReady()
     if not (self:isMode("recording") or self:isMode("playing")) then return end
     local macro = self.macro
@@ -1742,6 +1673,7 @@ function Engine:onMapReady()
     local token = self.token
     task.delay(3, function()
         if not self:still(token) then return end
+        self:removeDecor()
         self:fireModifierVote(macro.meta)
         if macro.meta.autoSpeed then self:fireSpeed() end
     end)
@@ -1822,15 +1754,6 @@ function Engine:stop()
     if was ~= "idle" then Log:line("info", "Stopped") end
 end
 
-function Engine:sleep(sec, token)
-    local untilT = os.clock() + sec
-    while os.clock() < untilT do
-        if not self:still(token) or not self:isMode("playing") then return false end
-        task.wait(math.min(0.1, math.max(0.01, untilT - os.clock())))
-    end
-    return self:still(token) and self:isMode("playing")
-end
-
 function Engine:mapAnchor()
     local map = workspace:FindFirstChild("Map")
     local area = map and map:FindFirstChild("TowerArea")
@@ -1849,183 +1772,100 @@ function Engine:mapAnchor()
     return (minV + maxV) / 2, count
 end
 
-function Engine:shiftValue(v, dx, dy, dz, depth)
-    depth = depth or 0
-    if depth > 4 then return v end
+function Engine:shiftValue(v, offset)
     local tv = typeof(v)
-    if tv == "CFrame" then
-        local ok, comps = pcall(function() return { v:GetComponents() } end)
-        if ok and type(comps) == "table" and #comps == 12 then
-            return CFrame.new(
-                comps[1] + dx, comps[2] + dy, comps[3] + dz,
-                comps[4], comps[5], comps[6], comps[7], comps[8], comps[9], comps[10], comps[11], comps[12]
-            )
-        end
-        return v
-    elseif tv == "Vector3" then
-        return Vector3.new(v.X + dx, v.Y + dy, v.Z + dz)
-    elseif tv == "table" then
+    if tv == "CFrame" or tv == "Vector3" then return v + offset end
+    if tv == "table" then
         local out = {}
-        for k, val in pairs(v) do
-            out[k] = self:shiftValue(val, dx, dy, dz, depth + 1)
-        end
+        for k, val in pairs(v) do out[k] = self:shiftValue(val, offset) end
         return out
     end
     return v
 end
 
-function Engine:shiftArgs(args, n, step, origin)
-    local spawn = step.anchor
-    if type(spawn) ~= "table" or #spawn ~= 3 or not origin then return args end
-    local dx, dy, dz = origin.X - spawn[1], origin.Y - spawn[2], origin.Z - spawn[3]
-    if math.abs(dx) + math.abs(dy) + math.abs(dz) < 1e-4 then return args end
-    for i = 1, n do
-        args[i] = self:shiftValue(args[i], dx, dy, dz, 0)
-    end
-    return args
-end
-
-function Engine:fireStep(step, origin, preArgs, preN, preMissing)
+function Engine:fireStep(step)
+    local name = tostring(step.label or step.path)
     local remote = Remotes:find(step.path)
     if not remote then
         Log:line("warn", "Remote not found: " .. tostring(step.path))
-        return false
+        return
     end
-    local args, n, missing
-    if preArgs then
-        args, n, missing = preArgs, preN or 0, preMissing == true
-    else
-        args, n, missing = Codec:decodeArgs(step.args)
-    end
+    local args, n, missing = Codec:decodeArgs(step.args)
     if missing then
-        Log:line("warn", "Skipped " .. tostring(step.label or step.path) .. " (target instance missing)")
-        return false
+        Log:line("warn", "Skipped " .. name .. " (target instance missing)")
+        return
     end
-    args = self:shiftArgs(args, n, step, origin)
-    local method = step.method or "FireServer"
-    local ok, err
-    if method == "InvokeServer" then
-        ok, err = pcall(function() return remote:InvokeServer(Util:unpack(args, 1, n)) end)
-    else
-        ok, err = pcall(remote.FireServer, remote, Util:unpack(args, 1, n))
+    local origin = self:mapAnchor()
+    local a = step.anchor
+    if origin and a then
+        local offset = origin - Vector3.new(a[1], a[2], a[3])
+        for i = 1, n do args[i] = self:shiftValue(args[i], offset) end
     end
-    if not ok then
-        Log:line("err", "Replay failed for " .. tostring(step.label or step.path) .. ": " .. tostring(err))
-        return false
+    local ok, err = pcall(remote[step.method or "FireServer"], remote, Util:unpack(args, 1, n))
+    if not ok then Log:line("err", "Replay failed for " .. name .. ": " .. tostring(err)) end
+end
+
+function Engine:waitUntil(token, check)
+    while self:still(token) and self:isMode("playing") do
+        if check() then return true end
+        task.wait(0.05)
     end
-    return true
+    return false
 end
 
 function Engine:playLoop(macro, token)
-    while self:still(token) and self:isMode("playing") do
-        local md = macro.meta and Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
-        local isEventEndless = md and md.hasModifier
+    local md = Config.data.lobby.modes[macro.meta.mode]
+    self.playAnchor, self.playIndex, self.playTotal = 0, 0, #macro.steps
+    self:setStatus("Playing · Waiting for match start")
+    UI:refresh()
 
-        self.playAnchor = 0
-        self:setStatus("Playing · Waiting for match start")
-        self:emit()
-        UI:refresh()
-
-        local function readAnchor()
-            local ts = Hooks.matchStartsAt
-            if type(ts) ~= "number" or ts <= 0 then return nil end
-            if ts < workspace:GetServerTimeNow() - 30 then return nil end
-            return ts
-        end
-
-        local anchor = readAnchor()
-        if not anchor then
-            -- Атрибут ещё 0 — голосуем и ждём, пока сервер его выставит.
-            self:fireVote(macro.meta)
-            local deadline = os.clock() + 60
-            while self:still(token) and self:isMode("playing") and os.clock() < deadline do
-                anchor = readAnchor()
-                if anchor then break end
-                task.wait(0.05)
-            end
-        end
-        if not self:still(token) or not self:isMode("playing") then return end
-        if not anchor then
-            Log:line("warn", "MatchStartsAt not received")
-            return
-        end
-
-        local speedEvents = type(macro.meta.speedEvents) == "table" and macro.meta.speedEvents or {}
-        self.playAnchor = anchor
-        self:setStatus("Playing")
-        self:emit()
-        UI:refresh()
-
-        local completedBaseline = Hooks.completedSeq
-
-        if not isEventEndless and macro.meta.autoSpeed then
-            local waitStart = anchor - workspace:GetServerTimeNow()
-            if waitStart > 0 then
-                task.delay(waitStart, function()
-                    if self:still(token) and self:isMode("playing") then
-                        self:fireSpeed()
-                    end
-                end)
-            else
-                self:fireSpeed()
-            end
-        end
-
-        local speedIdx = 1
-        local function fireDueSpeeds(untilT)
-            while speedIdx <= #speedEvents do
-                local ev = speedEvents[speedIdx]
-                local evDue = anchor + (tonumber(ev.t) or 0)
-                if evDue > untilT then break end
-                local waitEv = evDue - workspace:GetServerTimeNow()
-                if waitEv > 0 then
-                    if not self:sleep(waitEv, token) then return false end
-                end
-                self:fireSpeed()
-                speedIdx = speedIdx + 1
-            end
-            return true
-        end
-
-        local steps = macro.steps or {}
-        self.playTotal = #steps
-        self.playIndex = 0
-        for _, step in ipairs(steps) do
-            if not self:still(token) or not self:isMode("playing") then return end
-            if Hooks.completedSeq ~= completedBaseline then break end
-            if (step.place or "game") == "game" then
-                local due = anchor + (tonumber(step.t) or 0)
-                if not fireDueSpeeds(due) then return end
-                local waitFor = due - workspace:GetServerTimeNow()
-                if waitFor > 0 then
-                    if not self:sleep(waitFor, token) then return end
-                end
-                local origin, count = self:mapAnchor()
-                if origin then
-                    Log:line("info", ("Anchor: %s (%d parts)"):format(tostring(origin), count))
-                end
-                self:fireStep(step, origin)
-            end
-            self.playIndex = self.playIndex + 1
-            if self.state then self.state.elapsed = tonumber(step.t) or 0 end
-            self:emit()
-        end
-        if not fireDueSpeeds(math.huge) then return end
-        self:setStatus("Playing · waiting for match end")
-        self:emit()
-        UI:refresh()
-        while self:still(token) and self:isMode("playing") and Hooks.completedSeq == completedBaseline do
-            task.wait(0.1)
-        end
-        if not self:still(token) or not self:isMode("playing") then return end
-
-        self:firePlayAgain()
-        self:setStatus("Playing · Play Again sent")
-        self:emit()
-        UI:refresh()
-        Log:line("info", "Match completed; Play Again sent")
-        if not self:sleep(PLAY_AGAIN_SETTLE, token) then return end
+    local anchor
+    local function readAnchor()
+        local ts = Hooks.matchStartsAt
+        if ts > 0 and ts >= workspace:GetServerTimeNow() - 30 then anchor = ts end
+        return anchor
+    end
+    if not readAnchor() then
+        self:fireVote(macro.meta)
+        local deadline = os.clock() + 60
+        if not self:waitUntil(token, function() return readAnchor() or os.clock() > deadline end) then return end
+    end
+    if not anchor then
+        Log:line("warn", "MatchStartsAt not received")
         return
+    end
+
+    local timeline = {}
+    for _, step in ipairs(macro.steps) do table.insert(timeline, { t = step.t, step = step }) end
+    for _, ev in ipairs(macro.meta.speedEvents or {}) do table.insert(timeline, { t = tonumber(ev.t) or 0 }) end
+    if macro.meta.autoSpeed and not (md and md.hasModifier) then table.insert(timeline, { t = 0 }) end
+    table.sort(timeline, function(a, b) return a.t < b.t end)
+
+    self.playAnchor = anchor
+    self:setStatus("Playing")
+    local baseline = Hooks.completedSeq
+    local function completed() return Hooks.completedSeq ~= baseline end
+
+    for _, item in ipairs(timeline) do
+        local function due() return completed() or workspace:GetServerTimeNow() >= anchor + item.t end
+        if not self:waitUntil(token, due) then return end
+        if completed() then break end
+        if item.step then
+            self:fireStep(item.step)
+            self.playIndex = self.playIndex + 1
+            UI:refresh()
+        else
+            self:fireSpeed()
+        end
+    end
+
+    self:setStatus("Playing · waiting for match end")
+    UI:refresh()
+    if not self:waitUntil(token, completed) then return end
+    if Config.data.rejoin.enabled and self:firePlayAgain() then
+        self:setStatus("Playing · Play Again sent")
+        Log:line("info", "Match completed; Play Again sent")
+        UI:refresh()
     end
 end
 
@@ -2656,7 +2496,7 @@ function UI:buildActivityPage(page)
 end
 
 function UI:buildSettingsPage(page)
-    local card = Kit:panel(page, UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 250), Theme.panel, 12)
+    local card = Kit:panel(page, UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 290), Theme.panel, 12)
     Kit:text(card, "Settings", UDim2.new(0, 14, 0, 10), UDim2.new(0, 200, 0, 20), Theme.text, 15, true)
     self:toggleRow(card, 42, "Auto inject",
         function() return Config.data.autoReload == true end,
@@ -2667,9 +2507,15 @@ function UI:buildSettingsPage(page)
     self:toggleRow(card, 122, "Auto Play Again",
         function() return Config.data.rejoin.enabled ~= false end,
         function(v) Config.data.rejoin.enabled = v end)
-    Kit:text(card, "Macros folder: " .. MACRO_DIR, UDim2.new(0, 14, 0, 166), UDim2.new(1, -28, 0, 20), Theme.dim, 12, false)
-    Kit:text(card, "Config: " .. CONFIG_PATH, UDim2.new(0, 14, 0, 188), UDim2.new(1, -28, 0, 20), Theme.dim, 12, false)
-    Kit:button(card, "Save config", UDim2.new(1, -134, 0, 206), UDim2.new(0, 120, 0, 32), {
+    self:toggleRow(card, 162, "Remove decor (Event Endless)",
+        function() return Config.data.removeDecor == true end,
+        function(v)
+            Config.data.removeDecor = v
+            if Engine.macro and Engine.macro.meta.mode == "eventEndless" then Engine:removeDecor() end
+        end)
+    Kit:text(card, "Macros folder: " .. MACRO_DIR, UDim2.new(0, 14, 0, 206), UDim2.new(1, -28, 0, 20), Theme.dim, 12, false)
+    Kit:text(card, "Config: " .. CONFIG_PATH, UDim2.new(0, 14, 0, 228), UDim2.new(1, -28, 0, 20), Theme.dim, 12, false)
+    Kit:button(card, "Save config", UDim2.new(1, -134, 0, 246), UDim2.new(0, 120, 0, 32), {
         color = Theme.accent, radius = 9,
         onClick = function()
             Config:saveNow()
@@ -2781,123 +2627,27 @@ function UI:buildToast()
         ResetOnSpawn = false,
         IgnoreGuiInset = true,
         DisplayOrder = 300,
-        Enabled = true,
     }, Host.coreGui)
     self.toastGui = gui
-    local w, h, r = 320, 40, 12
     local frame = Kit:new("Frame", {
-        Name = "Toast",
-        Position = UDim2.new(0.5, -w/2, 1, -64),
-        Size = UDim2.new(0, w, 0, h),
+        Position = UDim2.new(0.5, -160, 1, -64),
+        Size = UDim2.new(0, 320, 0, 40),
         BackgroundColor3 = Theme.panel2,
         BorderSizePixel = 0,
         Visible = false,
-        Active = false,
     }, gui)
     self.toastFrame = frame
-    Kit:corner(frame, r)
+    Kit:corner(frame, 12)
+    local stroke = Kit:stroke(frame, Theme.accent, 1.5)
+    self.toastGradient = Kit:new("UIGradient", {
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0),
+            NumberSequenceKeypoint.new(0.499, 0),
+            NumberSequenceKeypoint.new(0.5, 1),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+    }, stroke)
     self.toastLabel = Kit:text(frame, "", UDim2.new(0, 12, 0, 0), UDim2.new(1, -24, 1, 0), Theme.text, 13, false, Enum.TextXAlignment.Center)
-
-    local bt = 1
-    local bc = Theme.accent
-    local arcN = 8
-
-    local eps = {}
-    local function addEP(x0, y0, x1, y1)
-        local dx, dy = x1 - x0, y1 - y0
-        local len = math.sqrt(dx*dx + dy*dy)
-        if len < 0.01 then return end
-        table.insert(eps, { x0, y0, x1, y1 })
-    end
-    local function addArcEP(cx, cy, rr, a0, a1)
-        for i = 0, arcN - 1 do
-            local s0 = a0 + (a1 - a0) * i / arcN
-            local s1 = a0 + (a1 - a0) * (i + 1) / arcN
-            local x0, y0 = cx + rr * math.cos(s0), cy + rr * math.sin(s0)
-            local x1, y1 = cx + rr * math.cos(s1), cy + rr * math.sin(s1)
-            addEP(x0, y0, x1, y1)
-        end
-    end
-
-    addEP(w/2, h, w - r, h)
-    addArcEP(w - r, h - r, r, math.pi/2, 0)
-    addEP(w, h - r, w, r)
-    addArcEP(w - r, r, r, 0, -math.pi/2)
-    addEP(w - r, 0, w/2, 0)
-
-    local eps2 = {}
-    for _, ep in ipairs(eps) do
-        table.insert(eps2, { w - ep[1], ep[2], w - ep[3], ep[4] })
-    end
-
-    local function buildPen(epList)
-        local pen = {}
-        local acc = 0
-        for _, ep in ipairs(epList) do
-            local x0, y0, x1, y1 = ep[1], ep[2], ep[3], ep[4]
-            local dx, dy = x1 - x0, y1 - y0
-            local len = math.sqrt(dx*dx + dy*dy)
-            local isHoriz = math.abs(dy) < 0.01
-            local isVert = math.abs(dx) < 0.01
-            local f, initSize, targetSize
-            if isHoriz then
-                local ax = dx > 0 and 0 or 1
-                f = Kit:new("Frame", {
-                    BackgroundColor3 = bc,
-                    BorderSizePixel = 0,
-                    AnchorPoint = Vector2.new(ax, 0.5),
-                    Position = UDim2.new(0, x0, 0, y0),
-                    Size = UDim2.new(0, 0, 0, bt),
-                    Rotation = 0,
-                    ZIndex = 3,
-                }, frame)
-                initSize = UDim2.new(0, 0, 0, bt)
-                targetSize = UDim2.new(0, len, 0, bt)
-            elseif isVert then
-                local ay = dy > 0 and 0 or 1
-                f = Kit:new("Frame", {
-                    BackgroundColor3 = bc,
-                    BorderSizePixel = 0,
-                    AnchorPoint = Vector2.new(0.5, ay),
-                    Position = UDim2.new(0, x0, 0, y0),
-                    Size = UDim2.new(0, bt, 0, 0),
-                    Rotation = 0,
-                    ZIndex = 3,
-                }, frame)
-                initSize = UDim2.new(0, bt, 0, 0)
-                targetSize = UDim2.new(0, bt, 0, len)
-            else
-                local mx, my = (x0+x1)/2, (y0+y1)/2
-                local ang = math.deg(math.atan2(dy, dx))
-                f = Kit:new("Frame", {
-                    BackgroundColor3 = bc,
-                    BorderSizePixel = 0,
-                    AnchorPoint = Vector2.new(0.5, 0.5),
-                    Position = UDim2.new(0, mx, 0, my),
-                    Size = UDim2.new(0, 0, 0, bt),
-                    Rotation = ang,
-                    ZIndex = 3,
-                }, frame)
-                initSize = UDim2.new(0, 0, 0, bt)
-                targetSize = UDim2.new(0, len, 0, bt)
-            end
-            table.insert(pen, {
-                frame = f,
-                len = len,
-                startLen = acc,
-                initSize = initSize,
-                targetSize = targetSize,
-            })
-            acc = acc + len
-        end
-        return pen, acc
-    end
-
-    local pen1, len1 = buildPen(eps)
-    local pen2 = buildPen(eps2)
-    self.toastPens = { pen1, pen2 }
-    self.toastPenLen = len1
-    self.toastTweens = {}
 end
 
 function UI:buildReopen()
@@ -3246,60 +2996,17 @@ function UI:hidePopup()
     if self.popupScrim then pcall(function() self.popupScrim.Visible = false end) end
 end
 
-function UI:resetToastBorder()
-    if self.toastTweens then
-        for _, tw in ipairs(self.toastTweens) do
-            pcall(function() tw:Cancel() end)
-        end
-        self.toastTweens = {}
-    end
-    if self.toastPens then
-        for _, pen in ipairs(self.toastPens) do
-            for _, seg in ipairs(pen) do
-                pcall(function() seg.frame.Size = seg.initSize end)
-            end
-        end
-    end
-end
-
-function UI:animateToastBorder(token)
-    if not self.toastPens then return end
-    local totalLen = self.toastPenLen
-    if totalLen <= 0 then return end
-    local totalDur = 2.0
-    local speed = totalLen / totalDur
-
-    for _, pen in ipairs(self.toastPens) do
-        for _, seg in ipairs(pen) do
-            local startTime = seg.startLen / speed
-            local dur = seg.len / speed
-            local ti = TweenInfo.new(dur, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0, false, startTime)
-            local ok, tw = pcall(function()
-                return Host.tween:Create(seg.frame, ti, { Size = seg.targetSize })
-            end)
-            if ok and tw then
-                pcall(function() tw:Play() end)
-                table.insert(self.toastTweens, tw)
-            end
-        end
-    end
-
-    task.wait(totalDur)
-    if self.toastToken ~= token then return end
-    if self.toastFrame then
-        pcall(function() self.toastFrame.Visible = false end)
-    end
-end
-
 function UI:toast(msg)
     if not self.built or not self.toastLabel then return end
     self.toastToken = self.toastToken + 1
     local token = self.toastToken
-    pcall(function() self.toastLabel.Text = tostring(msg) end)
-    pcall(function() self.toastFrame.Visible = true end)
-    self:resetToastBorder()
-    task.spawn(function()
-        self:animateToastBorder(token)
+    if self.toastTween then self.toastTween:Cancel() end
+    self.toastLabel.Text = tostring(msg)
+    self.toastGradient.Offset = Vector2.new(-0.5, 0)
+    self.toastFrame.Visible = true
+    self.toastTween = Kit:tween(self.toastGradient, { Offset = Vector2.new(0.5, 0) }, 2, Enum.EasingStyle.Linear)
+    task.delay(2, function()
+        if self.toastToken == token and self.toastFrame then self.toastFrame.Visible = false end
     end)
 end
 
