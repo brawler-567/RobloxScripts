@@ -998,7 +998,7 @@ function Lobby:enter(modeKey)
             conn = exitSig:Connect(function(...)
                 local arg1, arg2 = ...
                 Log:line("info", ("Main.Exit event: %s, %s"):format(tostring(arg1), tostring(arg2)))
-                if type(arg1) == "string" and arg2 then
+                if type(arg1) == "string" then
                     accepted = arg1
                 end
             end)
@@ -1038,17 +1038,6 @@ function Lobby:enter(modeKey)
                 local _, hrp = self:character()
                 if hrp then
                     pcall(function() hrp.CFrame = CFrame.new(pos.X, pos.Y, pos.Z) end)
-                    local waitStartUntil = os.clock() + 0.5
-                    while os.clock() < waitStartUntil and isActive() and not accepted do
-                        task.wait(0.05)
-                    end
-                    if isActive() and not accepted then
-                        local startRemote = Remotes:find("Main.Start")
-                        if startRemote then
-                            pcall(function() startRemote:FireServer(cabin) end)
-                            Log:line("info", "Main.Start sent for " .. tostring(cabin))
-                        end
-                    end
                 end
                 local untilT = os.clock() + 3.0
                 while os.clock() < untilT and isActive() and not accepted do
