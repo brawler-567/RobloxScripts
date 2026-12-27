@@ -65,21 +65,6 @@ local DefaultConfig = {
                     S1_Event = { x = 5556.6, y = 180.1, z = -54 },
                     S1_Event_2 = { x = 5601.3, y = 180.2, z = 47.5 },
                 },
-                doubleMapReady = true,
-            },
-            eventEndless = {
-                name = "Event Endless",
-                defaultGame = "999",
-                games = { "999" },
-                nights = { 1 },
-                difficulties = { 1 },
-                cabins = { "S1_EventEndless" },
-                positions = {
-                    S1_EventEndless = { x = 5164.708984375, y = -74.50410461425781, z = 275 },
-                },
-                noVote = true,
-                hasModifier = true,
-                doubleMapReady = true,
             },
         },
         elevatorFolder = "Lobby.Gameplay.Elevators",
@@ -91,7 +76,7 @@ local DefaultConfig = {
             "Towers.Upgrade",
             "Towers.Sell",
         },
-        preset = { mode = "story", game = "1", night = 1, difficulty = 1, modifier = "Nice" },
+        preset = { mode = "story", game = "1", night = 1, difficulty = 1 },
     },
     rejoin = {
         enabled = true,
@@ -358,9 +343,6 @@ function Config:sanitize()
                 if #out == 0 then m[listKey] = Util:copy(dlist) else m[listKey] = out end
             end
         end
-        m.noVote = def.noVote
-        m.hasModifier = def.hasModifier
-        m.doubleMapReady = def.doubleMapReady
     end
     if type(l.preferredCabin) ~= "string" then l.preferredCabin = "auto" end
     if type(l.elevatorFolder) ~= "string" or l.elevatorFolder == "" then
@@ -407,10 +389,6 @@ function Config:sanitize()
     end
     if not okDiff then d = tonumber(diffs[1]) or 1 end
     preset.difficulty = d
-
-    if type(preset.modifier) ~= "string" or (preset.modifier ~= "Nice" and preset.modifier ~= "Naughty") then
-        preset.modifier = "Nice"
-    end
 
     local rj = c.rejoin
     rj.enabled = rj.enabled ~= false
@@ -1113,9 +1091,6 @@ local Hooks = {
     mapReadyAt = 0,
     mapReadySeq = 0,
     skipFirstMapReady = false,
-    matchStartsAt = 0,
-    matchStartsAtConn = nil,
-    valuesConnected = false,
     completedSeq = 0,
     watchGen = 0,
     mapConnected = false,
@@ -1161,28 +1136,6 @@ function Hooks:watch()
                 self.doneConnected = true
             end
         end
-        if not self.valuesConnected then
-            local values = Host.replicated and Host.replicated:FindFirstChild("Values")
-            if values then
-                local function handleMatchStartsAt()
-                    local v = values:GetAttribute("MatchStartsAt")
-                    if v ~= nil then
-                        self.matchStartsAt = v
-                        Engine:onMatchStartsAt(v)
-                    else
-                        self.matchStartsAt = 0
-                    end
-                end
-                local ok, conn = pcall(function()
-                    return values:GetAttributeChangedSignal("MatchStartsAt"):Connect(handleMatchStartsAt)
-                end)
-                if ok and conn then
-                    self.matchStartsAtConn = conn
-                    self.valuesConnected = true
-                    handleMatchStartsAt()
-                end
-            end
-        end
         return self.mapConnected and self.doneConnected
     end
     if connect() then return end
@@ -1203,12 +1156,6 @@ function Hooks:unwatch()
     self.mapConnected = false
     self.doneConnected = false
     self.skipFirstMapReady = false
-    if self.matchStartsAtConn then
-        pcall(function() self.matchStartsAtConn:Disconnect() end)
-        self.matchStartsAtConn = nil
-    end
-    self.valuesConnected = false
-    self.matchStartsAt = 0
     for _, conn in ipairs(self.conns) do
         pcall(function() conn:Disconnect() end)
     end
@@ -1355,7 +1302,6 @@ Engine = {
     subs = {},
     popup = nil,
     recAwaitingMap = false,
-    recAwaitingMatchStart = false,
     recMapBaseline = 0,
     recStartClock = 0,
     playIndex = 0,
@@ -1391,15 +1337,14 @@ function Engine:argv(v, fallback)
 end
 
 function Engine:recElapsed()
-    if self.recAwaitingMap or self.recAwaitingMatchStart then return 0 end
+    if self.recAwaitingMap then return 0 end
     if (self.recStartClock or 0) <= 0 then return 0 end
-    return math.max(0, workspace:GetServerTimeNow() - self.recStartClock)
+    return math.max(0, os.clock() - self.recStartClock)
 end
 
-function Engine:beginRecClock(startAt)
-    self.recStartClock = startAt or Hooks.matchStartsAt or workspace:GetServerTimeNow()
+function Engine:beginRecClock()
+    self.recStartClock = Hooks.mapReadyAt or os.clock()
     self.recAwaitingMap = false
-    self.recAwaitingMatchStart = false
     if self.state then
         self.state.elapsed = 0
         State:write(self.state)
@@ -1421,7 +1366,7 @@ function Engine:isAllowed(rel)
 end
 
 function Engine:onRemoteCall(method, inst, ...)
-    local callTime = workspace:GetServerTimeNow()
+    local callTime = os.clock()
     local results = Util:pack(Hooks:passThrough(method, inst, ...))
     local okFull, full = pcall(function() return inst:GetFullName() end)
     local rel = (okFull and type(full) == "string") and Remotes:strip(full) or nil
@@ -1451,15 +1396,6 @@ function Engine:recordRemote(method, inst, packed, callTime)
     if rel == "Misc.MapReady" then return end
     macro.meta = macro.meta or {}
     local n = packed.n
-    if rel == "Main.ModifierVote" then
-        local mod = self:argv(packed[1], macro.meta.modifier or "Nice")
-        if mod == "Nice" or mod == "Naughty" then
-            macro.meta.modifier = mod
-        end
-        self:emit()
-        UI:refresh()
-        return
-    end
     if rel == "Main.Vote" then
         macro.meta.game = self:argv(packed[1], macro.meta.game or "1")
         macro.meta.night = self:argv(packed[2], macro.meta.night or "1")
@@ -1482,8 +1418,7 @@ function Engine:recordRemote(method, inst, packed, callTime)
         end
         return
     end
-    if self.recAwaitingMap or self.recAwaitingMatchStart then return end
-    if (self.recStartClock or 0) <= 0 then return end
+    if self.recAwaitingMap then return end
     if not self:isAllowed(rel) then return end
     local enc = {}
     for i = 1, n do
@@ -1558,11 +1493,6 @@ end
 
 function Engine:fireVote(meta)
     if type(meta) ~= "table" or meta.game == nil then return false end
-    local modes = Config.data.lobby.modes
-    local md = (modes and type(meta.mode) == "string") and modes[meta.mode] or nil
-    if md and md.noVote then
-        return false
-    end
     local gameArg, nightArg, diffArg = tostring(meta.game), tonumber(meta.night) or 1, tonumber(meta.difficulty) or 1
     local function attempt()
         local remote = Remotes:find("Main.Vote")
@@ -1590,24 +1520,6 @@ function Engine:fireVote(meta)
     return false
 end
 
-function Engine:fireModifierVote(meta)
-    if type(meta) ~= "table" then return false end
-    local modifier = meta.modifier or "Nice"
-    if modifier ~= "Nice" and modifier ~= "Naughty" then
-        modifier = "Nice"
-    end
-    local remote = Remotes:find("Main.ModifierVote")
-    if not remote then
-        Log:line("warn", "ModifierVote remote not found")
-        return false
-    end
-    local ok = pcall(function() remote:FireServer(modifier) end)
-    if ok then
-        Log:line("info", "ModifierVote sent: " .. modifier)
-    end
-    return ok
-end
-
 function Engine:fireSpeed()
     local remote = Remotes:find("Main.Speed")
     if not remote then return false end
@@ -1619,10 +1531,6 @@ function Engine:autoSpeedOnRecord()
     if not macro then return false end
     macro.meta = macro.meta or {}
     if macro.meta.autoSpeed ~= true then return false end
-    local md = Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
-    if md and md.hasModifier then
-        return false
-    end
     return self:fireSpeed()
 end
 
@@ -1647,7 +1555,6 @@ function Engine:startRecording()
         game = tostring(preset.game or 1),
         night = tostring(preset.night or 1),
         difficulty = tostring(preset.difficulty or 1),
-        modifier = preset.modifier or "Nice",
         autoSpeed = Config.data.playback.autoSpeed == true,
     }
     macro.steps = {}
@@ -1668,7 +1575,7 @@ function Engine:startRecording()
         self.mode = "recording"
         self.recAwaitingMap = true
         self.recMapBaseline = Hooks.mapReadySeq
-        Hooks.skipFirstMapReady = (macro.meta.mode == "event" or macro.meta.mode == "eventEndless")
+        Hooks.skipFirstMapReady = (macro.meta.mode == "event")
         self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "game", elapsed = 0, macro = macro }
         State:write(self.state)
         self:ensureHooks(token)
@@ -1705,7 +1612,6 @@ function Engine:finishRecording(reason)
     self.mode = "idle"
     self.token = self.token + 1
     self.recAwaitingMap = false
-    self.recAwaitingMatchStart = false
     self.voteServerSeq = 0
     Hooks:disable()
     self.state = nil
@@ -1758,28 +1664,7 @@ end
 function Engine:onMapReady()
     self.voteServerSeq = 0
     if self:isMode("recording") and self.recAwaitingMap and Hooks.mapReadySeq > self.recMapBaseline then
-        local md = self.macro and Config.data.lobby.modes and Config.data.lobby.modes[self.macro.meta.mode]
-        if md and md.hasModifier and self.macro.meta.autoSpeed then
-            local token = self.token
-            task.delay(3.0, function()
-                if self:still(token) and self:isMode("recording") then
-                    self:fireSpeed()
-                end
-            end)
-        end
-        if Hooks.matchStartsAt > 0 then
-            self:beginRecClock(Hooks.matchStartsAt)
-        else
-            self.recAwaitingMatchStart = true
-        end
-    end
-    self:emit()
-    UI:refresh()
-end
-
-function Engine:onMatchStartsAt(v)
-    if self:isMode("recording") and self.recAwaitingMatchStart then
-        self:beginRecClock(v)
+        self:beginRecClock()
     end
     self:emit()
     UI:refresh()
@@ -1804,15 +1689,10 @@ function Engine:playAgain()
         return
     end
     if Host.placeKind == "game" then
-        Hooks.matchStartsAt = 0
-        if macro.meta and (macro.meta.mode == "event" or macro.meta.mode == "eventEndless") then
-            Hooks.skipFirstMapReady = true
-        end
         self:firePlayAgain()
         self.mode = "playing"
         self.macro = macro
         self.token = self.token + 1
-        local token = self.token
         self.state = { mode = "play", macroId = macro.id, name = macro.name, place = "game", elapsed = 0 }
         State:write(self.state)
         Reloader:arm(true)
@@ -1821,9 +1701,6 @@ function Engine:playAgain()
         Log:line("info", "Play Again sent; playback armed for the next round")
         self:emit()
         UI:refresh()
-        task.spawn(function()
-            self:playLoop(macro, token)
-        end)
     elseif Host.placeKind == "lobby" then
         self:lobbyPlay(macro)
     else
@@ -1842,7 +1719,6 @@ function Engine:stop()
     self.mode = "idle"
     self.token = self.token + 1
     self.recAwaitingMap = false
-    self.recAwaitingMatchStart = false
     self.voteServerSeq = 0
     Hooks:disable()
     self.state = nil
@@ -1946,67 +1822,30 @@ end
 function Engine:playLoop(macro, token)
     local mapBaseline = Hooks.mapReadySeq
     while self:still(token) and self:isMode("playing") do
-        if macro.meta and (macro.meta.mode == "event" or macro.meta.mode == "eventEndless") then
-            Hooks.skipFirstMapReady = true
-        end
+        Hooks.skipFirstMapReady = (macro.meta and macro.meta.mode == "event")
         self:fireVote(macro.meta)
         self.playAnchor = 0
         self:setStatus("Playing · Waiting for map ready")
         self:emit()
         UI:refresh()
         if not self:waitMapReady(mapBaseline, token) then return end
-
-        local md = Config.data.lobby.modes and Config.data.lobby.modes[macro.meta.mode]
-        local isEventEndless = md and md.hasModifier
-
-        if isEventEndless then
-            task.delay(3.0, function()
-                if not self:still(token) or not self:isMode("playing") then return end
-                self:fireModifierVote(macro.meta)
-                if macro.meta.autoSpeed then self:fireSpeed() end
-            end)
-        end
-
-        local mpDeadline = os.clock() + 30
-        while self:still(token) and Hooks.matchStartsAt <= 0 and os.clock() < mpDeadline do
-            task.wait(0.05)
-        end
-        if not self:still(token) then return end
-        local anchor = Hooks.matchStartsAt
-        if anchor <= 0 then
-            Log:line("warn", "MatchStartsAt not received")
-            return
-        end
+        local anchor = Hooks.mapReadyAt
         local origin = Hooks.mapOrigin
         self.playAnchor = anchor
         self:setStatus("Playing")
         self:emit()
         UI:refresh()
-
         local completedBaseline = Hooks.completedSeq
         local speedEvents = type(macro.meta.speedEvents) == "table" and macro.meta.speedEvents or {}
         local hasSpeedEvents = #speedEvents > 0
-
-        if not isEventEndless and macro.meta.autoSpeed and not hasSpeedEvents then
-            local waitStart = anchor - workspace:GetServerTimeNow()
-            if waitStart > 0 then
-                task.delay(waitStart, function()
-                    if self:still(token) and self:isMode("playing") then
-                        self:fireSpeed()
-                    end
-                end)
-            else
-                self:fireSpeed()
-            end
-        end
-
+        if macro.meta.autoSpeed and not hasSpeedEvents then self:fireSpeed() end
         local speedIdx = 1
         local function fireDueSpeeds(untilT)
             while speedIdx <= #speedEvents do
                 local ev = speedEvents[speedIdx]
                 local evDue = anchor + (tonumber(ev.t) or 0)
                 if evDue > untilT then break end
-                local waitEv = evDue - workspace:GetServerTimeNow()
+                local waitEv = evDue - os.clock()
                 if waitEv > 0 then
                     if not self:sleep(waitEv, token) then return false end
                 end
@@ -2015,7 +1854,6 @@ function Engine:playLoop(macro, token)
             end
             return true
         end
-
         local steps = macro.steps or {}
         self.playTotal = #steps
         self.playIndex = 0
@@ -2026,7 +1864,7 @@ function Engine:playLoop(macro, token)
                 local due = anchor + (tonumber(step.t) or 0)
                 if not fireDueSpeeds(due) then return end
                 local pArgs, pN, pMissing = Codec:decodeArgs(step.args)
-                local waitFor = due - workspace:GetServerTimeNow()
+                local waitFor = due - os.clock()
                 if waitFor > 0 then
                     if not self:sleep(waitFor, token) then return end
                 end
@@ -2044,7 +1882,6 @@ function Engine:playLoop(macro, token)
             task.wait(0.1)
         end
         if not self:still(token) or not self:isMode("playing") then return end
-        Hooks.matchStartsAt = 0
         mapBaseline = Hooks.mapReadySeq
         self:firePlayAgain()
         self:setStatus("Playing · Play Again sent")
@@ -2143,6 +1980,7 @@ function Engine:boot()
             self.macro = macro
             self.recAwaitingMap = true
             self.recMapBaseline = Hooks.mapReadySeq
+            Hooks.skipFirstMapReady = (macro.meta and macro.meta.mode == "event")
             st.place = "game"
             st.elapsed = 0
             self.state = st
@@ -2603,45 +2441,37 @@ function UI:rebuildPickers()
         { label = "Story", value = "story", w = 58 },
         { label = "Endless", value = "endless", w = 68 },
         { label = "Event", value = "event", w = 58 },
-        { label = "Event Endless", value = "eventEndless", w = 100 },
     })
 
-    if modeKey == "eventEndless" then
-        y = addRow("modifier", "Modifier", y, {
-            { label = "Nice", value = "Nice", w = 58 },
-            { label = "Naughty", value = "Naughty", w = 72 },
-        })
-    else
-        local games = modeDef.games
-        if type(games) ~= "table" or #games == 0 then games = { "1" } end
-        if #games > 1 then
-            local opts = {}
-            for i, g in ipairs(games) do
-                table.insert(opts, { label = tostring(i), value = tostring(g), w = 44 })
-            end
-            y = addRow("game", "Game", y, opts)
+    local games = modeDef.games
+    if type(games) ~= "table" or #games == 0 then games = { "1" } end
+    if #games > 1 then
+        local opts = {}
+        for i, g in ipairs(games) do
+            table.insert(opts, { label = tostring(i), value = tostring(g), w = 44 })
         end
+        y = addRow("game", "Game", y, opts)
+    end
 
-        local nights = modeDef.nights
-        if type(nights) ~= "table" or #nights == 0 then nights = { 1 } end
-        local nopts = {}
-        for _, n in ipairs(nights) do
-            table.insert(nopts, { label = tostring(n), value = n, w = 32 })
-        end
-        y = addRow("night", "Night", y, nopts)
+    local nights = modeDef.nights
+    if type(nights) ~= "table" or #nights == 0 then nights = { 1 } end
+    local nopts = {}
+    for _, n in ipairs(nights) do
+        table.insert(nopts, { label = tostring(n), value = n, w = 32 })
+    end
+    y = addRow("night", "Night", y, nopts)
 
-        local diffs = modeDef.difficulties
-        if type(diffs) ~= "table" or #diffs == 0 then diffs = { 1 } end
-        if #diffs > 1 then
-            local names = { [1] = "Easy", [2] = "Medium", [3] = "Hard", [4] = "Impossible", [5] = "Nightmare" }
-            local widths = { [1] = 58, [2] = 68, [3] = 56, [4] = 84, [5] = 86 }
-            local dopts = {}
-            for _, dval in ipairs(diffs) do
-                local di = tonumber(dval) or 1
-                table.insert(dopts, { label = names[di] or tostring(dval), value = di, w = widths[di] or 60 })
-            end
-            y = addRow("difficulty", "Difficulty", y, dopts)
+    local diffs = modeDef.difficulties
+    if type(diffs) ~= "table" or #diffs == 0 then diffs = { 1 } end
+    if #diffs > 1 then
+        local names = { [1] = "Easy", [2] = "Medium", [3] = "Hard", [4] = "Impossible", [5] = "Nightmare" }
+        local widths = { [1] = 58, [2] = 68, [3] = 56, [4] = 84, [5] = 86 }
+        local dopts = {}
+        for _, dval in ipairs(diffs) do
+            local di = tonumber(dval) or 1
+            table.insert(dopts, { label = names[di] or tostring(dval), value = di, w = widths[di] or 60 })
         end
+        y = addRow("difficulty", "Difficulty", y, dopts)
     end
 
     local cardHeight = y + 8
@@ -3121,22 +2951,15 @@ function UI:refreshMacros()
             local modeKey = meta.mode or "story"
             local modeDef = Config.data.lobby.modes and Config.data.lobby.modes[modeKey]
             local modeName = modeDef and modeDef.name or tostring(modeKey)
-            local sub
-            if modeKey == "eventEndless" then
-                sub = ("%s · %s · %d steps · %s"):format(
-                    modeName, tostring(meta.modifier or "Nice"),
-                    #(m.steps or {}), Util:duration(m.duration or 0))
-            else
-                local gameLabel = tostring(meta.game or "1")
-                if modeDef and type(modeDef.games) == "table" then
-                    for gi, gv in ipairs(modeDef.games) do
-                        if tostring(gv) == gameLabel then gameLabel = tostring(gi); break end
-                    end
+            local gameLabel = tostring(meta.game or "1")
+            if modeDef and type(modeDef.games) == "table" then
+                for gi, gv in ipairs(modeDef.games) do
+                    if tostring(gv) == gameLabel then gameLabel = tostring(gi); break end
                 end
-                sub = ("%s · Game %s · Night %s · %s · %d steps · %s"):format(
-                    modeName, gameLabel, tostring(meta.night or "1"), self:difficultyName(meta.difficulty),
-                    #(m.steps or {}), Util:duration(m.duration or 0))
             end
+            local sub = ("%s · Game %s · Night %s · %s · %d steps · %s"):format(
+                modeName, gameLabel, tostring(meta.night or "1"), self:difficultyName(meta.difficulty),
+                #(m.steps or {}), Util:duration(m.duration or 0))
             Kit:text(card, sub, UDim2.new(0, 12, 0, 30), UDim2.new(1, -150, 0, 18), Theme.dim, 12, false)
             local id = m.id
             local playBtn = Kit:button(card, "Play", UDim2.new(1, -140, 0, 14), UDim2.new(0, 62, 0, 34), {
@@ -3207,7 +3030,7 @@ function UI:syncHud()
             end
             local elapsed = 0
             if (Engine.playAnchor or 0) > 0 then
-                elapsed = math.max(0, workspace:GetServerTimeNow() - Engine.playAnchor)
+                elapsed = math.max(0, os.clock() - Engine.playAnchor)
                 if total > 0 and elapsed > total then elapsed = total end
             elseif Engine.playIndex >= Engine.playTotal and total > 0 then
                 elapsed = total
@@ -3253,23 +3076,16 @@ function UI:showPopup(info)
         if self.popupBody then
             local modeKey = meta.mode or "story"
             local modeDef = Config.data.lobby.modes and Config.data.lobby.modes[modeKey]
-            if modeKey == "eventEndless" then
-                self.popupBody.Text = ("%d steps · %s\nModifier: %s\nEnded: %s"):format(
-                    tonumber(info.steps) or 0, Util:duration(info.duration or 0),
-                    tostring(meta.modifier or "Nice"),
-                    tostring(reason))
-            else
-                local gameLabel = tostring(meta.game or "1")
-                if modeDef and type(modeDef.games) == "table" then
-                    for gi, gv in ipairs(modeDef.games) do
-                        if tostring(gv) == gameLabel then gameLabel = tostring(gi); break end
-                    end
+            local gameLabel = tostring(meta.game or "1")
+            if modeDef and type(modeDef.games) == "table" then
+                for gi, gv in ipairs(modeDef.games) do
+                    if tostring(gv) == gameLabel then gameLabel = tostring(gi); break end
                 end
-                self.popupBody.Text = ("%d steps · %s\nGame %s · Night %s · %s\nEnded: %s"):format(
-                    tonumber(info.steps) or 0, Util:duration(info.duration or 0),
-                    gameLabel, tostring(meta.night or "1"), self:difficultyName(meta.difficulty),
-                    tostring(reason))
             end
+            self.popupBody.Text = ("%d steps · %s\nGame %s · Night %s · %s\nEnded: %s"):format(
+                tonumber(info.steps) or 0, Util:duration(info.duration or 0),
+                gameLabel, tostring(meta.night or "1"), self:difficultyName(meta.difficulty),
+                tostring(reason))
         end
     end
     pcall(function() self.popupScrim.Visible = true end)
@@ -3370,18 +3186,6 @@ function App:boot()
     Macros:reload()
     UI:init()
     Host.env.__BetterMacroDestroy = function() App:destroy() end
-
-    local preSt = State:fresh()
-    if preSt and preSt.mode ~= "idle" then
-        local preMacro = (preSt.macroId and Macros.byId[preSt.macroId]) or preSt.macro
-        local preMode = preMacro and preMacro.meta and preMacro.meta.mode
-        local preMd = preMode and Config.data.lobby.modes and Config.data.lobby.modes[preMode]
-        if preMd and preMd.doubleMapReady then
-            Hooks.skipFirstMapReady = true
-            Log:line("info", "Pre-set skipFirstMapReady for " .. tostring(preMode))
-        end
-    end
-
     Hooks:watch()
     Engine:boot()
     Engine:ensureHooks()
