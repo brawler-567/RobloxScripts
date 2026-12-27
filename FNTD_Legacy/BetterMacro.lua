@@ -3,7 +3,7 @@
 --========================================================
 local PLACE_LOBBY = 105214520989640
 local PLACE_GAME = 101431280897474
-local SCRIPT_VERSION = 1.03
+local SCRIPT_VERSION = 1.04
 if game.PlaceId ~= PLACE_LOBBY and game.PlaceId ~= PLACE_GAME then return end -- do not load
 local TARGET_PLACES = {
     [PLACE_LOBBY] = "lobby",
@@ -1096,10 +1096,8 @@ local Hooks = {
     namecallOriginal = nil,
     namecallFn = nil,
     mapOrigin = nil,
-    mapReadyAt = 0,
-    mapReadySeq = 0,
+    mapCount = 0,
     matchStartsAt = 0,
-    matchStartsAtSeq = 0,
     matchStartsAtConn = nil,
     valuesConnected = false,
     completedSeq = 0,
@@ -1122,8 +1120,8 @@ function Hooks:watch()
                 local conn = mapSig:Connect(function(arg)
                     if typeof(arg) == "Vector3" then
                         self.mapOrigin = arg
-                        self.mapReadyAt = os.clock()
-                        self.mapReadySeq = self.mapReadySeq + 1
+                        self.mapCount = self.mapCount + 1
+                        Log:line("info", ("MapReady #%d origin: %s"):format(self.mapCount, tostring(arg)))
                         Engine:onMapReady()
                     end
                 end)
@@ -1149,7 +1147,6 @@ function Hooks:watch()
                 local function handleValue(v)
                     if type(v) == "number" and v > 0 then
                         self.matchStartsAt = v
-                        self.matchStartsAtSeq = self.matchStartsAtSeq + 1
                         Engine:onMatchStartsAt(v)
                     else
                         self.matchStartsAt = 0
@@ -1337,9 +1334,6 @@ Engine = {
     token = 0,
     subs = {},
     popup = nil,
-    recAwaitingMap = false,
-    recAwaitingMatchStart = false,
-    recMapBaseline = 0,
     recStartClock = 0,
     playIndex = 0,
     playTotal = 0,
@@ -1374,15 +1368,12 @@ function Engine:argv(v, fallback)
 end
 
 function Engine:recElapsed()
-    if self.recAwaitingMap or self.recAwaitingMatchStart then return 0 end
     if (self.recStartClock or 0) <= 0 then return 0 end
     return math.max(0, workspace:GetServerTimeNow() - self.recStartClock)
 end
 
 function Engine:beginRecClock(startAt)
     self.recStartClock = startAt or Hooks.matchStartsAt or workspace:GetServerTimeNow()
-    self.recAwaitingMap = false
-    self.recAwaitingMatchStart = false
     if self.state then
         self.state.elapsed = 0
         State:write(self.state)
@@ -1464,7 +1455,6 @@ function Engine:recordRemote(method, inst, packed, callTime)
         end
         return
     end
-    if self.recAwaitingMap or self.recAwaitingMatchStart then return end
     if (self.recStartClock or 0) <= 0 then return end
     if not self:isAllowed(rel) then return end
     local enc = {}
@@ -1487,8 +1477,11 @@ function Engine:recordRemote(method, inst, packed, callTime)
         tag = Remotes:classify(rel),
         label = Remotes:describe(rel, method, enc),
     }
-    local origin = Hooks.mapOrigin
-    if origin then step.spawn = { origin.X, origin.Y, origin.Z } end
+    local origin, count = self:mapAnchor()
+    if origin then
+        step.anchor = { origin.X, origin.Y, origin.Z }
+        Log:line("info", ("Anchor: %s (%d parts)"):format(tostring(origin), count))
+    end
     table.insert(macro.steps, step)
     if t > (tonumber(macro.duration) or 0) then macro.duration = t end
     if self.state then
@@ -1646,24 +1639,21 @@ function Engine:startRecording()
     self.recStartClock = 0
     Reloader:arm(true)
     if Host.placeKind == "game" then
-        if Hooks.mapReadySeq > 0 or (self.voteServerSeq or 0) > 0 then
-            Log:line("warn", "Cannot start recording: vote already sent or map already ready")
-            UI:toast("Too late: vote sent or map ready")
+        if Hooks.matchStartsAt > 0 or (self.voteServerSeq or 0) > 0 then
+            Log:line("warn", "Cannot start recording: vote already sent or match started")
+            UI:toast("Too late: vote sent or match started")
             return false
         end
         self.mode = "recording"
-        self.recAwaitingMap = true
-        self.recMapBaseline = Hooks.mapReadySeq
         self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "game", elapsed = 0, macro = macro }
         State:write(self.state)
         self:ensureHooks(token)
         self:fireVote(macro.meta)
-        self:setStatus("Recording · waiting for map")
+        self:setStatus("Recording · waiting for match start")
         self:startTicker()
         Log:line("info", "Recording started in game: " .. macro.name)
     elseif Host.placeKind == "lobby" then
         self.mode = "recording"
-        self.recAwaitingMap = false
         self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "game", elapsed = 0, macro = macro }
         State:write(self.state)
         self:ensureHooks(token)
@@ -1689,8 +1679,6 @@ function Engine:finishRecording(reason)
     local macro = self.macro
     self.mode = "idle"
     self.token = self.token + 1
-    self.recAwaitingMap = false
-    self.recAwaitingMatchStart = false
     self.voteServerSeq = 0
     Hooks:disable()
     self.state = nil
@@ -1741,39 +1729,24 @@ function Engine:finishRecording(reason)
 end
 
 function Engine:onMapReady()
-    self.voteServerSeq = 0
-    if self:isMode("recording") and self.recAwaitingMap then
-        local md = self.macro and Config.data.lobby.modes and Config.data.lobby.modes[self.macro.meta.mode]
-        local needCount = (md and md.doubleMapReady) and 2 or 1
-        if Hooks.mapReadySeq >= self.recMapBaseline + needCount then
-            if md and md.hasModifier then
-                local token = self.token
-                task.delay(3.0, function()
-                    if self:still(token) and self:isMode("recording") then
-                        self:fireModifierVote(self.macro.meta)
-                        if self.macro.meta.autoSpeed then
-                            self:fireSpeed()
-                        end
-                    end
-                end)
-            end
-            if Hooks.matchStartsAt > 0 then
-                self:beginRecClock(Hooks.matchStartsAt)
-            else
-                self.recAwaitingMatchStart = true
-            end
-        end
-    end
-    self:emit()
-    UI:refresh()
+    if not (self:isMode("recording") or self:isMode("playing")) then return end
+    local macro = self.macro
+    local md = macro and Config.data.lobby.modes[macro.meta.mode]
+    if not (md and md.hasModifier) then return end
+    if Hooks.mapCount % (md.doubleMapReady and 2 or 1) ~= 0 then return end
+
+    local token = self.token
+    task.delay(3, function()
+        if not self:still(token) then return end
+        self:fireModifierVote(macro.meta)
+        if macro.meta.autoSpeed then self:fireSpeed() end
+    end)
 end
 
 function Engine:onMatchStartsAt(v)
-    if self:isMode("recording") and self.recAwaitingMatchStart then
+    if Host.placeKind == "game" and self:isMode("recording") and self.recStartClock <= 0 then
         self:beginRecClock(v)
     end
-    self:emit()
-    UI:refresh()
 end
 
 function Engine:onCompleted()
@@ -1829,8 +1802,6 @@ function Engine:stop()
     local was = self.mode
     self.mode = "idle"
     self.token = self.token + 1
-    self.recAwaitingMap = false
-    self.recAwaitingMatchStart = false
     self.voteServerSeq = 0
     Hooks:disable()
     self.state = nil
@@ -1854,6 +1825,24 @@ function Engine:sleep(sec, token)
         task.wait(math.min(0.1, math.max(0.01, untilT - os.clock())))
     end
     return self:still(token) and self:isMode("playing")
+end
+
+function Engine:mapAnchor()
+    local map = workspace:FindFirstChild("Map")
+    local area = map and map:FindFirstChild("TowerArea")
+    if not area then return nil, 0 end
+
+    local minV, maxV, count = nil, nil, 0
+    for _, part in ipairs(area:GetDescendants()) do
+        if part:IsA("BasePart") then
+            local p = part.Position
+            minV = minV and Vector3.new(math.min(minV.X, p.X), math.min(minV.Y, p.Y), math.min(minV.Z, p.Z)) or p
+            maxV = maxV and Vector3.new(math.max(maxV.X, p.X), math.max(maxV.Y, p.Y), math.max(maxV.Z, p.Z)) or p
+            count = count + 1
+        end
+    end
+    if count == 0 then return nil, 0 end
+    return (minV + maxV) / 2, count
 end
 
 function Engine:shiftValue(v, dx, dy, dz, depth)
@@ -1882,7 +1871,7 @@ function Engine:shiftValue(v, dx, dy, dz, depth)
 end
 
 function Engine:shiftArgs(args, n, step, origin)
-    local spawn = step.spawn
+    local spawn = step.anchor
     if type(spawn) ~= "table" or #spawn ~= 3 or not origin then return args end
     local dx, dy, dz = origin.X - spawn[1], origin.Y - spawn[2], origin.Z - spawn[3]
     if math.abs(dx) + math.abs(dy) + math.abs(dz) < 1e-4 then return args end
@@ -1932,24 +1921,7 @@ function Engine:playLoop(macro, token)
         self:setStatus("Playing · Waiting for match start")
         self:emit()
         UI:refresh()
-        if isEventEndless then
-            local mapBaseline = Hooks.mapReadySeq
-            local needCount = md.doubleMapReady and 2 or 1
-            task.spawn(function()
-                local deadline = os.clock() + 30
-                while self:still(token) and Hooks.mapReadySeq < mapBaseline + needCount and os.clock() < deadline do
-                    task.wait(0.1)
-                end
-                if not self:sleep(3, token) then return end
-                self:fireModifierVote(macro.meta)
-                if macro.meta.autoSpeed then
-                    self:fireSpeed()
-                end
-            end)
-        end
 
-        -- Единственная система отсчёта — значение MatchStartsAt.
-        -- Валидно, если ts > 0 и не старше 30с (отсекает значение из прошлого раунда).
         local function readAnchor()
             local ts = Hooks.matchStartsAt
             if type(ts) ~= "number" or ts <= 0 then return nil end
@@ -1975,7 +1947,6 @@ function Engine:playLoop(macro, token)
         end
 
         local speedEvents = type(macro.meta.speedEvents) == "table" and macro.meta.speedEvents or {}
-        local origin = Hooks.mapOrigin
         self.playAnchor = anchor
         self:setStatus("Playing")
         self:emit()
@@ -2021,12 +1992,15 @@ function Engine:playLoop(macro, token)
             if (step.place or "game") == "game" then
                 local due = anchor + (tonumber(step.t) or 0)
                 if not fireDueSpeeds(due) then return end
-                local pArgs, pN, pMissing = Codec:decodeArgs(step.args)
                 local waitFor = due - workspace:GetServerTimeNow()
                 if waitFor > 0 then
                     if not self:sleep(waitFor, token) then return end
                 end
-                self:fireStep(step, origin, pArgs, pN, pMissing)
+                local origin, count = self:mapAnchor()
+                if origin then
+                    Log:line("info", ("Anchor: %s (%d parts)"):format(tostring(origin), count))
+                end
+                self:fireStep(step, origin)
             end
             self.playIndex = self.playIndex + 1
             if self.state then self.state.elapsed = tonumber(step.t) or 0 end
@@ -2137,8 +2111,7 @@ function Engine:boot()
         if Host.placeKind == "game" then
             self.mode = "recording"
             self.macro = macro
-            self.recAwaitingMap = true
-            self.recMapBaseline = Hooks.mapReadySeq
+            self.recStartClock = 0
             st.place = "game"
             st.elapsed = 0
             self.state = st
@@ -2146,9 +2119,10 @@ function Engine:boot()
             Reloader:arm(true)
             self:ensureHooks(self.token)
             self:fireVote(macro.meta)
-            self:setStatus("Recording · waiting for map")
+            self:setStatus("Recording · waiting for match start")
             self:startTicker()
             Log:line("info", "Recording resumed in game: " .. tostring(macro.name))
+            if Hooks.matchStartsAt > 0 then self:beginRecClock(Hooks.matchStartsAt) end
             self:emit()
             UI:refresh()
         elseif Host.placeKind == "lobby" and st.place == "game" then
@@ -3192,24 +3166,13 @@ function UI:syncHud()
         local text = Engine.status or "Idle"
         if Engine:isMode("recording") and Engine.macro then
             text = ("%s · %s · %d steps"):format(text, Util:duration(Engine:recElapsed()), #(Engine.macro.steps or {}))
-        elseif Engine:isMode("playing") and Engine.playTotal > 0 then
-            local total = 0
-            local m = Engine.macro
-            if m then
-                total = tonumber(m.duration) or 0
-                if total <= 0 and type(m.steps) == "table" and #m.steps > 0 then
-                    total = tonumber(m.steps[#m.steps].t) or 0
-                end
-            end
-            local elapsed = 0
-            if (Engine.playAnchor or 0) > 0 then
-                elapsed = math.max(0, workspace:GetServerTimeNow() - Engine.playAnchor)
-                if total > 0 and elapsed > total then elapsed = total end
-            elseif Engine.playIndex >= Engine.playTotal and total > 0 then
-                elapsed = total
-            end
+        elseif Engine:isMode("playing") and Engine.playAnchor > 0 then
+            local total = Engine.macro and tonumber(Engine.macro.duration) or 0
+            local elapsed = math.max(0, workspace:GetServerTimeNow() - Engine.playAnchor)
+            if total > 0 then elapsed = math.min(elapsed, total) end
+            local label = Engine.playIndex >= Engine.playTotal and "Ending" or "Playing"
             text = ("%s · %s/%s · %d/%d"):format(
-                text, Util:duration(elapsed), Util:duration(total),
+                label, Util:duration(elapsed), Util:duration(total),
                 Engine.playIndex, Engine.playTotal)
         end
         pcall(function() self.hudLabel.Text = text end)
