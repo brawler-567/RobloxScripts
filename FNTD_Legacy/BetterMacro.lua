@@ -3,7 +3,7 @@
 --========================================================
 local PLACE_LOBBY = 105214520989640
 local PLACE_GAME = 101431280897474
-local SCRIPT_VERSION = 1.04
+local SCRIPT_VERSION = 1.05
 if game.PlaceId ~= PLACE_LOBBY and game.PlaceId ~= PLACE_GAME then return end -- do not load
 local TARGET_PLACES = {
     [PLACE_LOBBY] = "lobby",
@@ -90,6 +90,7 @@ local DefaultConfig = {
             "Towers.SummonTower",
             "Towers.Upgrade",
             "Towers.Sell",
+            "Towers.Target",
         },
         preset = { mode = "story", game = "1", night = 1, difficulty = 1, modifier = "Nice" },
     },
@@ -374,7 +375,9 @@ function Config:sanitize()
             table.insert(allowed, path)
         end
     end
-    if #allowed == 0 then allowed = Util:copy(DefaultConfig.record.allowedRemotes) end
+    for _, path in ipairs(DefaultConfig.record.allowedRemotes) do
+        if not table.find(allowed, path) then table.insert(allowed, path) end
+    end
     rec.allowedRemotes = allowed
     local preset = rec.preset
     if type(preset.mode) ~= "string" or not l.modes[preset.mode] then
@@ -824,6 +827,7 @@ function Remotes:describe(path, method, encArgs)
     if tag == "sell" then return "Sell " .. Codec:readable(first) end
     if tag == "upgrade" then return "Upgrade " .. Codec:readable(first) end
     if tag == "star" then return "Star " .. Codec:readable(first) end
+    if path == "Towers.Target" then return "Target " .. Codec:readable(first) end
     if tag == "speed" then
         if type(first) == "table" and first.t == "string" and first.v == "Toggle" then return "Speed toggle" end
         return "Speed " .. Codec:text(encArgs)
