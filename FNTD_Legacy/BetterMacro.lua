@@ -10,10 +10,14 @@ local TARGET_PLACES = {
     [PLACE_GAME] = "game",
 }
 
+local Players = game:GetService("Players")
+while not Players.LocalPlayer do task.wait() end
+local UID = tostring(Players.LocalPlayer.UserId)
+
 local ROOT_DIR = "BetterMacro"
-local CONFIG_PATH = ROOT_DIR .. "/config.json"
+local CONFIG_PATH = ROOT_DIR .. "/config_" .. UID .. ".json"
 local MACRO_DIR = ROOT_DIR .. "/macros"
-local STATE_PATH = ROOT_DIR .. "/state.json"
+local STATE_PATH = ROOT_DIR .. "/state_" .. UID .. ".json"
 local SCRIPT_URL = "https://raw.githubusercontent.com/brawler-567/RobloxScripts/refs/heads/main/FNTD_Legacy/BetterMacro.lua"
 local STATE_MAX_AGE = 300
 
