@@ -1579,9 +1579,9 @@ function Engine:playLoop(macro, token)
     local timeline = {}
     for _, step in ipairs(macro.steps) do table.insert(timeline, { t = step.t, step = step }) end
     for _, ev in ipairs(macro.meta.speedEvents or {}) do table.insert(timeline, { t = tonumber(ev.t) or 0 }) end
-    if macro.meta.autoSpeed and not (md and md.hasModifier) then table.insert(timeline, { t = 0 }) end
     table.sort(timeline, function(a, b) return a.t < b.t end)
 
+    if macro.meta.autoSpeed and not (md and md.hasModifier) then self:fireSpeed() end
     self.playAnchor = anchor
     self:setStatus("Playing")
     local baseline = Hooks.completedSeq
