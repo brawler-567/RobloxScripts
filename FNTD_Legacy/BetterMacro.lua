@@ -1,19 +1,23 @@
 --========================================================
+-- §0 Checking closures and environment variables
+--========================================================
+if game.PlaceId ~= 105214520989640 and game.PlaceId ~= 101431280897474 then return end -- do not load
+while not game.Players.LocalPlayer do task.wait() end
+local UID = tostring(game.Players.LocalPlayer.UserId)
+if type(makefolder) ~= "function" or type(isfolder) ~= "function" or type(isfile) ~= "function" or type(readfile) ~= "function" or type(writefile) ~= "function" or type(delfile) ~= "function" or type(listfiles) ~= "function" or type(queue_on_teleport) ~= "function" or type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+    warn("Your executor doesn't support functions")
+    return
+end
+--========================================================
 -- §1 Constants and default config
 --========================================================
 local PLACE_LOBBY = 105214520989640
 local PLACE_GAME = 101431280897474
-local SCRIPT_VERSION = 1.07
-if game.PlaceId ~= PLACE_LOBBY and game.PlaceId ~= PLACE_GAME then return end -- do not load
+local SCRIPT_VERSION = 1.08
 local TARGET_PLACES = {
     [PLACE_LOBBY] = "lobby",
     [PLACE_GAME] = "game",
 }
-
-local Players = game:GetService("Players")
-while not Players.LocalPlayer do task.wait() end
-local UID = tostring(Players.LocalPlayer.UserId)
-
 local ROOT_DIR = "BetterMacro"
 local CONFIG_PATH = ROOT_DIR .. "/config_" .. UID .. ".json"
 local MACRO_DIR = ROOT_DIR .. "/macros"
@@ -107,16 +111,6 @@ local unpackFn = table.unpack or unpack
 --========================================================
 local Util = {}
 
-function Util:service(name)
-    local ok, svc = pcall(function() return game:GetService(name) end)
-    if not ok then return nil end
-    if type(cloneref) == "function" then
-        local ok2, ref = pcall(cloneref, svc)
-        if ok2 and ref then return ref end
-    end
-    return svc
-end
-
 function Util:copy(v)
     if type(v) ~= "table" then return v end
     local out = {}
@@ -181,24 +175,14 @@ local Host = {
 }
 
 function Host:init()
-    self.players = Util:service("Players")
-    self.uis = Util:service("UserInputService")
-    self.tween = Util:service("TweenService")
-    self.coreGui = Util:service("CoreGui")
-    self.http = Util:service("HttpService")
-    self.replicated = Util:service("ReplicatedStorage")
-    self.workspace = Util:service("Workspace")
-    self.player = self.players and self.players.LocalPlayer
-    if not self.player then
-        task.spawn(function()
-            local deadline = os.clock() + 20
-            while self.alive and not self.player and os.clock() < deadline do
-                self.player = self.players and self.players.LocalPlayer
-                if self.player then break end
-                task.wait(0.1)
-            end
-        end)
-    end
+    self.players = cloneref and cloneref(game:GetService("Players")) or game:GetService("Players")
+    self.uis = cloneref and cloneref(game:GetService("UserInputService")) or game:GetService("UserInputService")
+    self.tween = cloneref and cloneref(game:GetService("TweenService")) or game:GetService("TweenService")
+    self.coreGui = cloneref and cloneref(game:GetService("CoreGui")) or game:GetService("CoreGui")
+    self.http = cloneref and cloneref(game:GetService("HttpService")) or game:GetService("HttpService")
+    self.replicated = cloneref and cloneref(game:GetService("ReplicatedStorage")) or game:GetService("ReplicatedStorage")
+    self.workspace = cloneref and cloneref(game:GetService("Workspace")) or game:GetService("Workspace")
+    self.player = self.players.LocalPlayer
     self.placeId = tonumber(game.PlaceId) or 0
     self.placeKind = TARGET_PLACES[self.placeId]
 
@@ -214,13 +198,11 @@ end
 local JsonFile = {}
 
 function JsonFile:exists(path)
-    if type(isfile) ~= "function" then return false end
     local ok, res = pcall(isfile, path)
     return ok and res == true
 end
 
 function JsonFile:folder(path)
-    if type(isfolder) ~= "function" or type(makefolder) ~= "function" then return false end
     local ok, exists = pcall(isfolder, path)
     if ok and exists then return true end
     local acc = ""
@@ -234,7 +216,7 @@ function JsonFile:folder(path)
 end
 
 function JsonFile:read(path)
-    if type(readfile) ~= "function" or not self:exists(path) then return nil end
+    if not self:exists(path) then return nil end
     local ok, raw = pcall(readfile, path)
     if not ok or type(raw) ~= "string" or #raw == 0 then return nil end
     local ok2, decoded = pcall(function() return Host.http:JSONDecode(raw) end)
@@ -243,7 +225,6 @@ function JsonFile:read(path)
 end
 
 function JsonFile:write(path, tbl)
-    if type(writefile) ~= "function" then return false, "writefile is not available" end
     local dir = path:match("^(.*)[/\\][^/\\]+$")
     if dir then self:folder(dir) end
     local okEnc, raw = pcall(function() return Host.http:JSONEncode(tbl) end)
@@ -254,11 +235,7 @@ function JsonFile:write(path, tbl)
 end
 
 function JsonFile:remove(path)
-    if type(delfile) == "function" then
-        pcall(delfile, path)
-        if not self:exists(path) then return true end
-    end
-    return self:write(path, { deleted = true })
+    pcall(delfile, path)
 end
 
 --========================================================
@@ -373,13 +350,8 @@ end
 function Macros:reload()
     self.items, self.byId = {}, {}
     local files = {}
-    if type(listfiles) == "function" and type(isfolder) == "function" then
-        local okF, isDir = pcall(isfolder, self.dir)
-        if okF and isDir then
-            local okL, listed = pcall(listfiles, self.dir)
-            if okL and type(listed) == "table" then files = listed end
-        end
-    end
+    local okL, listed = pcall(listfiles, self.dir)
+    if okL and type(listed) == "table" then files = listed end
     for _, p in ipairs(files) do
         local base = tostring(p):match("([^/\\]+)$") or tostring(p)
         if base:match("%.json$") then
@@ -738,7 +710,6 @@ local function parseScriptVersion(src)
 end
 
 function Reloader:ensureSelf()
-    if type(writefile) ~= "function" or type(isfile) ~= "function" then return end
     local target = Config.data.scriptPath
     if type(target) ~= "string" or target == "" then return end
     local dir = target:match("^(.*)[/\\][^/\\]+$")
@@ -784,9 +755,7 @@ end
 function Reloader:arm()
     if self.armed or not Config.data.autoReload then return end
     local path = Config.data.scriptPath
-    if type(queue_on_teleport) ~= "function" then
-        self.lastError = "queue_on_teleport is not available"
-    elseif not JsonFile:exists(path) then
+    if not JsonFile:exists(path) then
         self.lastError = "script file was not found"
     else
         local ok, err = pcall(queue_on_teleport, ("loadstring(readfile(%q))()"):format(path))
@@ -827,21 +796,8 @@ function Lobby:position(name, modeKey)
 end
 
 function Lobby:character()
-    local players = Host.players
-    local player = Host.player
-    if not player and players then
-        player = players.LocalPlayer
-        if player then Host.player = player end
-    end
-    if not player then return nil, nil end
-    local ok, char = pcall(function() return player.Character end)
-    char = ok and char or nil
-    local hrp = nil
-    if char then
-        local okH, h = pcall(function() return char:FindFirstChild("HumanoidRootPart") end)
-        hrp = okH and h or nil
-    end
-    return char, hrp
+    local char = Host.player.Character
+    return char, char and char:FindFirstChild("HumanoidRootPart")
 end
 
 function Lobby:enter(modeKey)
@@ -1043,10 +999,6 @@ end
 
 function Hooks:installNamecall()
     if self.namecallInstalled then return true end
-    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
-        self.lastError = "no namecall hook support"
-        return false
-    end
     local hooks = self
     if not self.namecallFn then
         self.namecallFn = function(inst, ...)
@@ -1343,7 +1295,7 @@ function Engine:armRecording(macro)
     self.macro = macro
     self.state = { mode = "record", macroId = macro.id, name = macro.name, place = "game" }
     State:write(self.state)
-    Reloader:arm(true)
+    Reloader:arm()
     self:ensureHooks(self.token)
     self:setStatus("Recording · waiting for match start")
     self:startTicker()
@@ -1667,7 +1619,7 @@ function Engine:gamePlay(macro)
     local token = self.token
     self.state = { mode = "play", macroId = macro.id, name = macro.name, place = "game", elapsed = 0 }
     State:write(self.state)
-    Reloader:arm(true)
+    Reloader:arm()
     self:ensureHooks(token)
     self:setStatus("Playing · starting")
     self:startTicker()
@@ -1688,7 +1640,7 @@ function Engine:lobbyPlay(macro)
     self.playAnchor = 0
     self.state = { mode = "play", macroId = macro.id, name = macro.name, place = "lobby", elapsed = 0 }
     State:write(self.state)
-    Reloader:arm(true)
+    Reloader:arm()
     self:ensureHooks(token)
     self:setStatus("Playing · entering cabin")
     self:startTicker()
@@ -2801,7 +2753,7 @@ function App:boot()
     Engine:ensureHooks()
     Reloader:ensureSelf()
     if not Host.alive then return end
-    Reloader:arm(false)
+    Reloader:arm()
     Log:line("info", ("BetterMacro ready (%s)"):format(Host.placeKind))
     UI:refresh()
 end
