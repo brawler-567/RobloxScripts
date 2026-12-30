@@ -13,7 +13,7 @@ end
 --========================================================
 local PLACE_LOBBY = 105214520989640
 local PLACE_GAME = 101431280897474
-local SCRIPT_VERSION = 1.08
+local SCRIPT_VERSION = 1.09
 local TARGET_PLACES = {
     [PLACE_LOBBY] = "lobby",
     [PLACE_GAME] = "game",
@@ -28,6 +28,7 @@ local STATE_MAX_AGE = 300
 local DefaultConfig = {
     autoReload = true,
     removeDecor = false,
+    antiAfk = false,
     scriptPath = "BetterMacro/BetterMacro.lua",
     lobby = {
         preferredCabin = "auto",
@@ -2245,7 +2246,7 @@ function UI:buildActivityPage(page)
 end
 
 function UI:buildSettingsPage(page)
-    local card = Kit:panel(page, UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 290), Theme.panel, 12)
+    local card = Kit:panel(page, UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 330), Theme.panel, 12)
     Kit:text(card, "Settings", UDim2.new(0, 14, 0, 10), UDim2.new(0, 200, 0, 20), Theme.text, 15, true)
     self:toggleRow(card, 42, "Auto inject",
         function() return Config.data.autoReload == true end,
@@ -2262,9 +2263,12 @@ function UI:buildSettingsPage(page)
             Config.data.removeDecor = v
             if Engine.macro and Engine.macro.meta.mode == "eventEndless" then Engine:removeDecor() end
         end)
-    Kit:text(card, "Macros folder: " .. MACRO_DIR, UDim2.new(0, 14, 0, 206), UDim2.new(1, -28, 0, 20), Theme.dim, 12, false)
-    Kit:text(card, "Config: " .. CONFIG_PATH, UDim2.new(0, 14, 0, 228), UDim2.new(1, -28, 0, 20), Theme.dim, 12, false)
-    Kit:button(card, "Save config", UDim2.new(1, -134, 0, 246), UDim2.new(0, 120, 0, 32), {
+    self:toggleRow(card, 202, "Anti AFK",
+        function() return Config.data.antiAfk == true end,
+        function(v) Config.data.antiAfk = v end)
+    Kit:text(card, "Macros folder: " .. MACRO_DIR, UDim2.new(0, 14, 0, 246), UDim2.new(1, -28, 0, 20), Theme.dim, 12, false)
+    Kit:text(card, "Config: " .. CONFIG_PATH, UDim2.new(0, 14, 0, 268), UDim2.new(1, -28, 0, 20), Theme.dim, 12, false)
+    Kit:button(card, "Save config", UDim2.new(1, -134, 0, 286), UDim2.new(0, 120, 0, 32), {
         color = Theme.accent, radius = 9,
         onClick = function()
             Config:saveNow()
@@ -2747,6 +2751,12 @@ function App:boot()
     Config:load()
     Macros:reload()
     UI:init()
+    local virtualUser = cloneref and cloneref(game:GetService("VirtualUser")) or game:GetService("VirtualUser")
+    UI:connect(Host.player.Idled:Connect(function()
+        if not Config.data.antiAfk then return end
+        virtualUser:CaptureController()
+        virtualUser:ClickButton2(Vector2.new())
+    end))
     Host.env.__BetterMacroDestroy = function() App:destroy() end
     Hooks:watch()
     Engine:boot()
