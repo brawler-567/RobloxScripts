@@ -13,7 +13,7 @@ end
 --========================================================
 local PLACE_LOBBY = 105214520989640
 local PLACE_GAME = 101431280897474
-local SCRIPT_VERSION = 1.09
+local SCRIPT_VERSION = 1.10
 local TARGET_PLACES = {
     [PLACE_LOBBY] = "lobby",
     [PLACE_GAME] = "game",
@@ -77,7 +77,7 @@ local DefaultConfig = {
                 difficulties = { 1 },
                 cabins = { "S1_EventEndless" },
                 positions = {
-                    S1_EventEndless = { x = 5164.708984375, y = -74.50410461425781, z = 275 },
+                    S1_EventEndless = { x = 5165.9, y = -74.5, z = 274.6 },
                 },
                 noVote = true,
                 hasModifier = true,
@@ -769,7 +769,7 @@ function Reloader:status()
     return self.armed and "on" or ("off · " .. tostring(self.lastError or "disabled"))
 end
 
-local Engine, UI
+local Engine, UI, Units
 
 --========================================================
 -- §12 Lobby - cabin choice and character teleport
@@ -1187,6 +1187,21 @@ function Engine:recordRemote(method, inst, packed, callTime)
     Log:line("step", ("+ %.2fs  %s"):format(t, tostring(step.label or rel)))
 end
 
+function Engine:recordAuto(tower, priority)
+    if not self:isMode("recording") or not self.macro or (self.recStartClock or 0) <= 0 then return end
+    local t = self:recElapsed()
+    local label = ("Auto %s: %s"):format(tower.Name, priority == 0 and "OFF" or priority)
+    table.insert(self.macro.steps, {
+        path = "Units.Auto",
+        args = { Codec:encode(tower), Codec:encode(priority) },
+        t = t,
+        label = label,
+    })
+    self.macro.duration = math.max(tonumber(self.macro.duration) or 0, t)
+    UI:refresh()
+    Log:line("step", ("+ %.2fs  %s"):format(t, label))
+end
+
 function Engine:ensureHooks(token)
     if Hooks.active then return end
     local t = token or self.token
@@ -1408,12 +1423,33 @@ end
 
 function Engine:removeDecor()
     if not Config.data.removeDecor or Host.placeKind ~= "game" then return end
+    local keep = { Deco = true, Part = true }
+    local extraY = { 1211.111572265625, 1187.205078125 }
+    local batch = 30
+    local count = 0
     local map = workspace:FindFirstChild("Map")
     local deco = map and map:FindFirstChild("Deco")
     if not deco then return end
-    for _, obj in ipairs(deco:GetChildren()) do
-        if obj.Name == "xmas tree" or obj.Name == "Present Model" then obj:Destroy() end
+    local function clean(parent)
+        for _, obj in ipairs(parent:GetChildren()) do
+            local extra = false
+            if obj.Name == "Part" and obj:IsA("BasePart") then
+                for _, y in ipairs(extraY) do
+                    if math.abs(obj.Position.Y - y) < 0.01 then extra = true end
+                end
+            end
+            local folder = obj:IsA("Model") or obj:IsA("Folder")
+            if not extra and not keep[obj.Name] and folder then
+                clean(obj)
+            end
+            if extra or (not keep[obj.Name] and (not folder or #obj:GetChildren() == 0)) then
+                obj:Destroy()
+                count += 1
+                if count % batch == 0 then task.wait() end
+            end
+        end
     end
+    task.spawn(clean, deco)
 end
 
 function Engine:onMapReady()
@@ -1526,6 +1562,15 @@ end
 
 function Engine:fireStep(step)
     local name = tostring(step.label or step.path)
+    if step.path == "Units.Auto" then
+        local args, _, missing = Codec:decodeArgs(step.args)
+        if missing then
+            Log:line("warn", "Skipped " .. name .. " (target instance missing)")
+        else
+            Units:setPriority(args[1], args[2])
+        end
+        return
+    end
     local remote = Remotes:find(step.path)
     if not remote then
         Log:line("warn", "Remote not found: " .. tostring(step.path))
@@ -1593,6 +1638,16 @@ function Engine:playLoop(macro, token)
         if not self:waitUntil(token, due) then return end
         if completed() then break end
         if item.step then
+            local function affordable()
+                return completed() or (not Units.busy and Units:money() >= Units:cost(item.step))
+            end
+            if not affordable() then
+                Units.hold = true
+                local ok = self:waitUntil(token, affordable)
+                Units.hold = false
+                if not ok then return end
+                if completed() then break end
+            end
             self:fireStep(item.step)
             self.playIndex = self.playIndex + 1
             UI:refresh()
@@ -2742,6 +2797,217 @@ function UI:destroy()
 end
 
 --========================================================
+-- §18 Units Overview
+--========================================================
+Units = { cards = {}, priority = {}, order = 0, open = false, hold = false, busy = false }
+local UNITS_TARGET = { First = "1st", Last = "Lst", Closest = "Cls", Strongest = "Str", Weakest = "Wk" }
+local UNITS_SUFFIX = { K = 1e3, M = 1e6, B = 1e9 }
+local UNITS_WIDTH = 256
+local UNITS_TAB = 28
+
+function Units:money()
+    local stats = Host.player:FindFirstChild("leaderstats")
+    local money = stats and stats:FindFirstChild("Money")
+    if not money then return 0 end
+    local text = tostring(money.Value):gsub("[%$,%s]", "")
+    local num, suffix = text:match("^([%d%.]+)(%a?)")
+    if not num then return 0 end
+    return (tonumber(num) or 0) * (UNITS_SUFFIX[suffix:upper()] or 1)
+end
+
+function Units:price(tower)
+    local info = self.info and self.info[tower.Name]
+    local nextUp = info and info.Upgrades[(tower:GetAttribute("Upgrade") or 0) + 2]
+    return nextUp and tonumber(nextUp.Price)
+end
+
+function Units:cost(step)
+    local arg = step.args and step.args[1]
+    if not arg then return 0 end
+    if step.path == "Towers.SummonTower" then
+        local info = self.info and self.info[arg.v]
+        return info and tonumber(info.PlacePrice) or 0
+    end
+    if step.path == "Towers.Upgrade" then
+        local tower = Codec:resolveInstance(arg.p, arg.ix)
+        return tower and self:price(tower) or 0
+    end
+    return 0
+end
+
+function Units:fire(name, tower)
+    local remote = Remotes:find("Towers." .. name)
+    if remote and tower.Parent then remote.FireServer(remote, tower) end
+end
+
+function Units:click(name, tower)
+    local remote = Remotes:find("Towers." .. name)
+    if not remote or not tower.Parent then return end
+    if Engine:isMode("recording") then
+        Engine:recordRemote("FireServer", remote, Util:pack(tower), Host.workspace:GetServerTimeNow())
+    end
+    self:fire(name, tower)
+end
+
+function Units:setPriority(tower, priority)
+    self.priority[tower] = priority > 0 and priority or nil
+    self:refresh(tower)
+end
+
+function Units:refresh(tower)
+    local card = self.cards[tower]
+    if not card then return end
+    local level = (tower:GetAttribute("Upgrade") or 0) + 1
+    local price = self:price(tower)
+    local priority = self.priority[tower]
+    card.label.Text = "Lv" .. level .. (price and (" · $" .. price) or " · MAX")
+    card.target.Text = UNITS_TARGET[tower:GetAttribute("Priority")] or "?"
+    card.auto.Text = "AUTO: " .. (priority or "OFF")
+    Kit:setButtonColor(card.auto, priority and Theme.good or Theme.panel)
+end
+
+function Units:add(tower)
+    for _ = 1, 20 do
+        if tower:GetAttribute("Owner") then break end
+        task.wait(0.1)
+    end
+    if not Host.alive or not tower.Parent or self.cards[tower] then return end
+    if tower:GetAttribute("Owner") ~= Host.player.UserId then return end
+
+    self.order += 1
+    local card = { order = self.order }
+    card.frame = Kit:new("Frame", {
+        BackgroundColor3 = Theme.panel2, BorderSizePixel = 0, LayoutOrder = self.order,
+    }, self.list)
+    Kit:corner(card.frame, 8)
+    local info = self.info[tower.Name]
+    local image = Kit:new("ImageLabel", {
+        Size = UDim2.fromOffset(76, 76), BackgroundTransparency = 1, Image = info and info.Image or "",
+    }, card.frame)
+    card.label = Kit:text(image, "", UDim2.fromOffset(0, 62), UDim2.fromOffset(76, 14),
+        Theme.text, 10, true, Enum.TextXAlignment.Center)
+
+    local function button(text, x, y, w, color, onClick)
+        return Kit:button(card.frame, text, UDim2.fromOffset(x, y), UDim2.fromOffset(w, 22), {
+            color = color, radius = 5, textSize = 11, hover = false, onClick = onClick,
+        })
+    end
+    button("▲", 0, 78, 24, Theme.good, function() self:click("Upgrade", tower) end)
+    button("x", 26, 78, 24, Theme.bad, function() self:click("Sell", tower) end)
+    card.target = button("", 52, 78, 24, Theme.accent, function() self:click("Target", tower) end)
+    card.auto = button("", 0, 102, 76, Theme.panel, function()
+        local priority = ((self.priority[tower] or 0) + 1) % 6
+        Engine:recordAuto(tower, priority)
+        self:setPriority(tower, priority)
+    end)
+
+    self.cards[tower] = card
+    UI:connect(tower:GetAttributeChangedSignal("Upgrade"):Connect(function() self:refresh(tower) end))
+    UI:connect(tower:GetAttributeChangedSignal("Priority"):Connect(function() self:refresh(tower) end))
+    self:refresh(tower)
+end
+
+function Units:remove(tower)
+    self.priority[tower] = nil
+    local card = self.cards[tower]
+    if card then
+        card.frame:Destroy()
+        self.cards[tower] = nil
+    end
+end
+
+function Units:pick()
+    local best, bestPrice, bestPriority, bestOrder
+    for tower, card in pairs(self.cards) do
+        local priority = self.priority[tower]
+        local price = priority and self:price(tower)
+        if price and (not best
+            or priority < bestPriority
+            or (priority == bestPriority and (price < bestPrice
+            or (price == bestPrice and card.order < bestOrder)))) then
+            best, bestPrice, bestPriority, bestOrder = tower, price, priority, card.order
+        end
+    end
+    return best, bestPrice
+end
+
+function Units:autoLoop()
+    while Host.alive do
+        local tower, price = self:pick()
+        if tower and not self.hold and self:money() >= price then
+            local level = tower:GetAttribute("Upgrade")
+            self.busy = true
+            self:fire("Upgrade", tower)
+            local started = os.clock()
+            repeat task.wait(0.1)
+            until tower:GetAttribute("Upgrade") ~= level or not tower.Parent or os.clock() - started > 1
+            self.busy = false
+            if tower:GetAttribute("Upgrade") ~= level then
+                Log:line("info", "Auto upgrade: " .. tower.Name)
+            end
+        end
+        task.wait(0.25)
+    end
+end
+
+function Units:build()
+    self.gui = Kit:new("ScreenGui", { Name = "BetterMacro_Units", ResetOnSpawn = false, DisplayOrder = 45 }, Host.coreGui)
+    local holder = Kit:new("Frame", {
+        AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(1, -UNITS_TAB, 0.5, 0),
+        Size = UDim2.new(0, UNITS_TAB + UNITS_WIDTH, 0.6, 0), BackgroundTransparency = 1,
+    }, self.gui)
+    local panel = Kit:panel(holder, UDim2.fromOffset(UNITS_TAB, 0), UDim2.new(0, UNITS_WIDTH, 1, 0), Theme.bg, 14)
+    self.list = Kit:new("ScrollingFrame", {
+        Position = UDim2.fromOffset(8, 8), Size = UDim2.new(1, -12, 1, -16),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    }, panel)
+    Kit:new("UIGridLayout", {
+        CellSize = UDim2.fromOffset(76, 124), CellPadding = UDim2.fromOffset(6, 6),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, self.list)
+
+    local tab
+    tab = Kit:button(holder, "<", UDim2.fromScale(0, 0.5), UDim2.fromOffset(UNITS_TAB, 60), {
+        color = Theme.panel, radius = 8, hover = false,
+        onClick = function()
+            self.open = not self.open
+            tab.Text = self.open and ">" or "<"
+            local x = self.open and -(UNITS_TAB + UNITS_WIDTH) or -UNITS_TAB
+            Kit:tween(holder, { Position = UDim2.new(1, x, 0.5, 0) }, 0.2)
+        end,
+    })
+    tab.AnchorPoint = Vector2.new(0, 0.5)
+end
+
+function Units:init()
+    if Host.placeKind ~= "game" then return end
+    task.spawn(function()
+        local configs = Host.replicated:WaitForChild("Configs", 20)
+        local ok, info = pcall(function() return require(configs:WaitForChild("Towers", 20)) end)
+        local folder = Host.workspace:WaitForChild("Towers", 20)
+        if not Host.alive then return end
+        if not ok or not folder then
+            Log:line("err", "Units menu unavailable: " .. tostring(not ok and info or "no Towers folder"))
+            return
+        end
+        self.info = info
+        self:build()
+        UI:connect(folder.ChildAdded:Connect(function(tower) self:add(tower) end))
+        UI:connect(folder.ChildRemoved:Connect(function(tower) self:remove(tower) end))
+        for _, tower in ipairs(folder:GetChildren()) do
+            task.spawn(self.add, self, tower)
+        end
+        self:autoLoop()
+    end)
+end
+
+function Units:destroy()
+    if self.gui then self.gui:Destroy() end
+    self.gui = nil
+end
+
+--========================================================
 -- §17 App - boot and teardown
 --========================================================
 local App = {}
@@ -2751,6 +3017,7 @@ function App:boot()
     Config:load()
     Macros:reload()
     UI:init()
+    Units:init()
     local virtualUser = cloneref and cloneref(game:GetService("VirtualUser")) or game:GetService("VirtualUser")
     UI:connect(Host.player.Idled:Connect(function()
         if not Config.data.antiAfk then return end
@@ -2775,6 +3042,7 @@ function App:destroy()
     Hooks:disable()
     Hooks:unwatch()
     UI:destroy()
+    Units:destroy()
     if Host.env and Host.env.__BetterMacroDestroy then
         Host.env.__BetterMacroDestroy = nil
     end
