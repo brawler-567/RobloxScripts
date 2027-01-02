@@ -1181,6 +1181,9 @@ function Engine:recordRemote(method, inst, packed, callTime)
     if origin then
         step.anchor = { origin.X, origin.Y, origin.Z }
     end
+    if Units.info and (rel == "Towers.SummonTower" or rel == "Towers.Upgrade") and Units:money() < Units:cost(step) then
+        return
+    end
     table.insert(macro.steps, step)
     if t > (tonumber(macro.duration) or 0) then macro.duration = t end
     UI:refresh()
@@ -1560,7 +1563,7 @@ function Engine:shiftValue(v, offset)
     return v
 end
 
-function Engine:fireStep(step)
+function Engine:fireStep(step, jitter)
     local name = tostring(step.label or step.path)
     if step.path == "Units.Auto" then
         local args, _, missing = Codec:decodeArgs(step.args)
@@ -1587,8 +1590,71 @@ function Engine:fireStep(step)
         local offset = origin - Vector3.new(a[1], a[2], a[3])
         for i = 1, n do args[i] = self:shiftValue(args[i], offset) end
     end
+    if jitter then
+        for i = 1, n do args[i] = self:shiftValue(args[i], jitter) end
+    end
     local ok, err = pcall(remote[step.method or "FireServer"], remote, Util:unpack(args, 1, n))
     if not ok then Log:line("err", "Replay failed for " .. name .. ": " .. tostring(err)) end
+end
+
+function Engine:ownCount(name)
+    local folder = workspace:FindFirstChild("Towers")
+    local count = 0
+    for _, tower in ipairs(folder and folder:GetChildren() or {}) do
+        if tower.Name == name and tower:GetAttribute("Owner") == Host.player.UserId then
+            count += 1
+        end
+    end
+    return count
+end
+
+function Engine:buyStep(step, token, completed)
+    local place = step.path == "Towers.SummonTower"
+    local arg = step.args[1]
+    local label = tostring(step.label or step.path)
+    local done
+
+    if place then
+        local before = self:ownCount(arg.v)
+        local info = Units.info[arg.v]
+        if info and info.Max and before >= info.Max then
+            Log:line("warn", "Skipped " .. label .. " (unit limit)")
+            return
+        end
+        done = function() return self:ownCount(arg.v) > before end
+    else
+        local tower = Codec:resolveInstance(arg.p, arg.ix)
+        if not tower then
+            Log:line("warn", "Skipped " .. label .. " (target instance missing)")
+            return
+        end
+        if not Units:price(tower) then return end -- уже максимум
+        local level = tower:GetAttribute("Upgrade")
+        done = function() return tower:GetAttribute("Upgrade") ~= level end
+    end
+
+    local function ready()
+        return completed() or (not Units.busy and Units:money() >= Units:cost(step))
+    end
+
+    local failed, radius, jitter = 0, 0, nil
+    while self:waitUntil(token, ready) and not completed() do
+        local started = os.clock()
+        self:fireStep(step, jitter)
+        if not self:waitUntil(token, function() return done() or os.clock() - started > 1 end) then return end
+        if done() then return end
+
+        failed += os.clock() - started
+        if failed >= 10 then
+            if not place or radius >= 5 then
+                Log:line("warn", "Failed: " .. label)
+                return
+            end
+            radius += 0.1
+            local angle = math.random() * math.pi * 2
+            jitter = Vector3.new(math.cos(angle) * radius, 0, math.sin(angle) * radius)
+        end
+    end
 end
 
 function Engine:waitUntil(token, check)
@@ -1638,17 +1704,16 @@ function Engine:playLoop(macro, token)
         if not self:waitUntil(token, due) then return end
         if completed() then break end
         if item.step then
-            local function affordable()
-                return completed() or (not Units.busy and Units:money() >= Units:cost(item.step))
-            end
-            if not affordable() then
+            local path = item.step.path
+            if Units.info and (path == "Towers.SummonTower" or path == "Towers.Upgrade") then
                 Units.hold = true
-                local ok = self:waitUntil(token, affordable)
+                self:buyStep(item.step, token, completed)
                 Units.hold = false
-                if not ok then return end
+                if not self:still(token) then return end
                 if completed() then break end
+            else
+                self:fireStep(item.step)
             end
-            self:fireStep(item.step)
             self.playIndex = self.playIndex + 1
             UI:refresh()
         else
@@ -3049,14 +3114,3 @@ function App:destroy()
 end
 
 App:boot()
-
-print([[
-
-
- __ )   ____| __ __| __ __|  ____|   _ \    \  |     \      ___|   _ \    _ \  
- __ \   __|      |      |    __|    |   |  |\/ |    _ \    |      |   |  |   | 
- |   |  |        |      |    |      __ <   |   |   ___ \   |      __ <   |   | 
-____/  _____|   _|     _|   _____| _| \_\ _|  _| _/    _\ \____| _| \_\ \___/  
-
-
-]])
