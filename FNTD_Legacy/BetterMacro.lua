@@ -13,7 +13,7 @@ end
 --========================================================
 local PLACE_LOBBY = 105214520989640
 local PLACE_GAME = 101431280897474
-local SCRIPT_VERSION = 1.10
+local SCRIPT_VERSION = 1.11
 local TARGET_PLACES = {
     [PLACE_LOBBY] = "lobby",
     [PLACE_GAME] = "game",
@@ -3114,3 +3114,14 @@ function App:destroy()
 end
 
 App:boot()
+
+print([[
+
+
+ __ )   ____| __ __| __ __|  ____|   _ \    \  |     \      ___|   _ \    _ \  
+ __ \   __|      |      |    __|    |   |  |\/ |    _ \    |      |   |  |   | 
+ |   |  |        |      |    |      __ <   |   |   ___ \   |      __ <   |   | 
+____/  _____|   _|     _|   _____| _| \_\ _|  _| _/    _\ \____| _| \_\ \___/  
+
+
+]])
